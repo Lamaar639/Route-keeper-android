@@ -518,13 +518,37 @@ fun PreRouteReviewScreen(
                                 color = colors.textPrimary,
                                 fontSize = 14.sp
                             )
+                            val origDrop = stop.dropNumber ?: stop.sourceSequence.takeIf { it > 0 }?.toString()
+                            val paperworkMeta = buildList {
+                                if (!origDrop.isNullOrBlank()) add("Drop #$origDrop")
+                                if (!stop.orderId.isNullOrBlank()) add("Order #${stop.orderId}")
+                            }.joinToString(" · ")
+                            if (paperworkMeta.isNotBlank()) {
+                                Text(
+                                    text = paperworkMeta,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.textMuted,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp
+                                )
+                            }
                             Text(
                                 text = stop.address,
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textMuted,
                                 fontSize = 12.sp,
-                                maxLines = 1
+                                maxLines = 2
                             )
+                            if (stop.phone.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Phone: ${stop.phone}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = colors.brandPrimary,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
                     }
 

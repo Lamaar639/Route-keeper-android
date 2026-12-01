@@ -72,19 +72,66 @@ class RoutingServiceTest {
     }
 
     @Test
-    fun `reorderStopsForMode preserves completed deliveries across fastest shortest and reverse`() {
-        val s1 = makeStop("1", 51.5033, -0.1276, delivered = true)
-        val s2 = makeStop("2", 51.5237, -0.1585, delivered = false)
-        val s3 = makeStop("3", 51.5055, -0.0908, delivered = true)
+    fun `calculateSchedule and mode switches preserve original paperwork dropNumber and orderId after optimization`() {
+        val latePaperworkFirst = makeStop("late", 51.5033, -0.1276, "14:00", "15:00").copy(
+            dropNumber = "1",
+            sourceSequence = 1,
+            orderId = "ORD-1001"
+        )
+        val earlyPaperworkThird = makeStop("early", 51.5055, -0.0908, "09:00", "10:00").copy(
+            dropNumber = "14",
+            sourceSequence = 3,
+            orderId = "ORD-1014"
+        )
+        val midPaperworkSecond = makeStop("mid", 51.5217, -0.1257, "11:00", "12:00").copy(
+            dropNumber = "7",
+            sourceSequence = 2,
+            orderId = "ORD-1007"
+        )
+
+        val optimized = RoutingService.optimizeTour(
+            listOf(latePaperworkFirst, midPaperworkSecond, earlyPaperworkThird),
+            departureStartTime = "09:00"
+        )
+        val scheduled = RoutingService.calculateSchedule(optimized, departureStartTime = "09:00")
+
+        // Optimized route places the 09:00 stop first, 11:00 second, 14:00 third
+        assertEquals(listOf("early", "mid", "late"), scheduled.map { it.id })
+
+        // Original paperwork identifiers must remain intact for driver comparison
+        assertEquals("14", scheduled[0].dropNumber)
+        assertEquals(3, scheduled[0].sourceSequence)
+        assertEquals("ORD-1014", scheduled[0].orderId)
+
+        assertEquals("7", scheduled[1].dropNumber)
+        assertEquals("ORD-1007", scheduled[1].orderId)
+
+        assertEquals("1", scheduled[2].dropNumber)
+        assertEquals("ORD-1001", scheduled[2].orderId)
+
+        val originalMode = RoutingService.reorderStopsForMode(
+            stops = scheduled,
+            baseFastestOrderIds = scheduled.map { it.id },
+            modeId = "original"
+        )
+        val originalScheduled = RoutingService.calculateSchedule(originalMode, departureStartTime = "09:00")
+        assertEquals(listOf("1", "7", "14"), originalScheduled.map { it.dropNumber })
+    }
+
+    @Test
+    fun `reorderStopsForMode preserves completed deliveries across fastest shortest and original`() {
+        val s1 = makeStop("1", 51.5033, -0.1276, delivered = true).copy(dropNumber = "10", sourceSequence = 3)
+        val s2 = makeStop("2", 51.5237, -0.1585, delivered = false).copy(dropNumber = "2", sourceSequence = 1)
+        val s3 = makeStop("3", 51.5055, -0.0908, delivered = true).copy(dropNumber = "5", sourceSequence = 2)
         val baseIds = listOf("1", "2", "3")
 
-        val reversed = RoutingService.reorderStopsForMode(listOf(s1, s2, s3), baseIds, "reverse")
-        assertEquals(listOf("3", "2", "1"), reversed.map { it.id })
-        assertTrue(reversed.first { it.id == "1" }.delivered)
-        assertFalse(reversed.first { it.id == "2" }.delivered)
-        assertTrue(reversed.first { it.id == "3" }.delivered)
+        val original = RoutingService.reorderStopsForMode(listOf(s1, s2, s3), baseIds, "original")
+        assertEquals(listOf("2", "3", "1"), original.map { it.id })
+        assertTrue(original.first { it.id == "1" }.delivered)
+        assertFalse(original.first { it.id == "2" }.delivered)
+        assertTrue(original.first { it.id == "3" }.delivered)
 
-        val shortest = RoutingService.reorderStopsForMode(reversed, baseIds, "shortest")
+        val shortest = RoutingService.reorderStopsForMode(original, baseIds, "shortest")
         assertTrue(shortest.first { it.id == "1" }.delivered)
         assertFalse(shortest.first { it.id == "2" }.delivered)
         assertTrue(shortest.first { it.id == "3" }.delivered)

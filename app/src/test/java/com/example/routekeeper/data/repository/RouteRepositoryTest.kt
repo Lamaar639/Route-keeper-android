@@ -68,8 +68,13 @@ class RouteRepositoryTest {
         val firstId = repo.activeDraft.value!!.stops.first().id
         repo.markStopDelivered(firstId)
 
-        repo.switchRouteMode("reverse")
-        assertTrue(repo.activeDraft.value!!.stops.first { it.id == firstId }.delivered)
+        repo.switchRouteMode("original")
+        val afterOriginal = repo.activeDraft.value!!
+        assertTrue(afterOriginal.stops.first { it.id == firstId }.delivered)
+        assertEquals(
+            afterOriginal.stops.mapNotNull { it.dropNumber?.toIntOrNull() }.sorted(),
+            afterOriginal.stops.mapNotNull { it.dropNumber?.toIntOrNull() }
+        )
 
         repo.updatePreferences(MapPreferences(gpsIntervalSeconds = 12))
         assertEquals(5, repo.preferences.value.gpsIntervalSeconds)
@@ -95,7 +100,7 @@ class RouteRepositoryTest {
         )
 
         // Applying for non-selected mode must be ignored
-        repo.applyRoadNavigationResult(draft.id, "reverse", staleResult)
+        repo.applyRoadNavigationResult(draft.id, "original", staleResult)
         assertFalse(repo.activeDraft.value!!.trafficSummary == "1 heavy segment")
 
         // Applying for matching mode updates road path, traffic segments, and saved route persistence

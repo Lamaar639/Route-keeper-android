@@ -1,7 +1,6 @@
 package com.example.routekeeper.data.service
 
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -15,6 +14,7 @@ class DeliveryParserTest {
         assertEquals(6, stops.size)
         assertTrue(stops.none { it.delivered })
         assertEquals("Arthur Pendelton", stops[0].name)
+        assertEquals("+442079460192", stops[0].phone)
         assertEquals("09:00", stops[0].timeWindow?.startTime)
         assertEquals("10:00", stops[0].timeWindow?.endTime)
     }
@@ -33,11 +33,14 @@ class DeliveryParserTest {
     }
 
     @Test
-    fun `extracts explicit and military departure times and returns null when missing`() {
+    fun `extracts explicit military and Dispatch header departure times while ignoring per-stop Departure`() {
         assertEquals("07:45", DeliveryParser.extractDepartureTime("Depot Departure: 07:45\nStop 1: Bob"))
         assertEquals("08:30", DeliveryParser.extractDepartureTime("Route Start Time: 0830\nCustomer Name: Bob"))
         assertEquals("00:15", DeliveryParser.extractDepartureTime("Dispatch Time: 12:15 am"))
+        assertEquals("08:15", DeliveryParser.extractDepartureTime("Route Summary\nDispatch: 08:15\nArrival: 08:24\nDeparture: 08:32\nDelivery time: 8min"))
+        assertEquals("16:00", DeliveryParser.extractDepartureTime("Tuesday, 24 November 2026\nDispatch: 16:00\nReturn: 20:55"))
         assertNull(DeliveryParser.extractDepartureTime("Customer Name: Jane Doe\nAddress: 10 Downing Street\nTime Slot: 10:00 - 11:00"))
+        assertNull(DeliveryParser.extractDepartureTime("Arrival: 08:24\nDeparture: 08:32\nDelivery time: 8min"))
     }
 
     @Test
@@ -64,5 +67,147 @@ class DeliveryParserTest {
         assertTrue(stops[1].address.contains("WC1B 5EH"))
         assertEquals("13:00", stops[1].timeWindow?.startTime)
         assertEquals("14:30", stops[1].timeWindow?.endTime)
+    }
+
+    @Test
+    fun `parses raw dispatch route summary OCR text with stacked timeslots, breaks, and notes`() {
+        val rawManifestText = """
+            *** CONFIDENTIAL. Do not distribute. Destroy after use. ***
+            69 kg Arrival: 08:24
+            5 Departure: 08:32
+            Delivery time: 8min
+            Route Summary
+            Route ID: route-5408443
+            Status: Dispatched
+            Deliveries: 25
+            Driver: Karl Ellis
+            Vehicle: YK21KKV
+            Monday, 30 November 2026
+            Dispatch: 08:15
+            Return: 15:13
+            1
+            07:30
+            -
+            08:30
+            Mrs Mel Brown (Order ID: 1041670695875) Phone: +447849332714
+            Millthorpe School, Nunthorpe Avenue, York, YO23 1WF, United Kingdom
+            Drop-off: Morrisons
+            6
+            09:00
+            -
+            10:00
+            Mr Paul Entwisle (Order ID: 1106597960619) Phone: +447733249876
+            5 Hollybank House, 127 Holgate Road, York, YO24 4DE, United Kingdom
+            Drop-off: Morrisons / Instructions: Please phone 07733249876 when outside. Don't want
+            substitutes for any items please.
+            Driver notes: Flats / Apartments, Customer permission to park on drive, flat 5
+            12
+            10:00
+            -
+            11:00
+            Mrs Teresa Dickinson (Order ID: 1613518482729) Phone: +447874047375
+            122 Tudor road york yo243az
+            Drop-off: Morrisons / Instructions: please deliver to side door
+            14
+            11:30
+            -
+            12:30
+            Ms Jo Smart (Order ID: 1794038447815) ★ NEW CUSTOMER Phone: +447538300986
+            Belvedere House, Main Street, Sutton on Derwent, York, YO41 4BT, United Kingdom
+            Drop-off: Morrisons
+            BREAK: 15 minutes (11:40 - 11:55)
+            19
+            10:00
+            -
+            14:00
+            Theresa Kay (Order ID: 1950053486841) Phone: +447547289037
+            22 St. Benedict Road, York, YO23 1YA, United Kingdom
+            Drop-off: Morrisons
+        """.trimIndent()
+
+        assertEquals("08:15", DeliveryParser.extractDepartureTime(rawManifestText))
+
+        val stops = DeliveryParser.parseDeliveryList(rawManifestText)
+        assertEquals(5, stops.size)
+
+        // Stop 1
+        assertEquals("Mrs Mel Brown", stops[0].name)
+        assertEquals("+447849332714", stops[0].phone)
+        assertEquals("Millthorpe School, Nunthorpe Avenue, York, YO23 1WF, United Kingdom", stops[0].address)
+        assertEquals("1041670695875", stops[0].orderId)
+        assertEquals("1", stops[0].dropNumber)
+        assertEquals("07:30", stops[0].timeWindow?.startTime)
+        assertEquals("08:30", stops[0].timeWindow?.endTime)
+
+        // Stop 6: primary +44 phone preserved despite instruction text containing 07733249876 and flat 5
+        assertEquals("Mr Paul Entwisle", stops[1].name)
+        assertEquals("+447733249876", stops[1].phone)
+        assertEquals("5 Hollybank House, 127 Holgate Road, York, YO24 4DE, United Kingdom", stops[1].address)
+        assertEquals("09:00", stops[1].timeWindow?.startTime)
+        assertEquals("10:00", stops[1].timeWindow?.endTime)
+
+        // Stop 12: spaceless lowercase postcode
+        assertEquals("Mrs Teresa Dickinson", stops[2].name)
+        assertEquals("+447874047375", stops[2].phone)
+        assertEquals("122 Tudor road york yo243az", stops[2].address)
+        assertEquals("10:00", stops[2].timeWindow?.startTime)
+        assertEquals("11:00", stops[2].timeWindow?.endTime)
+
+        // Stop 14: NEW CUSTOMER badge stripped cleanly
+        assertEquals("Ms Jo Smart", stops[3].name)
+        assertEquals("+447538300986", stops[3].phone)
+        assertEquals("Belvedere House, Main Street, Sutton on Derwent, York, YO41 4BT, United Kingdom", stops[3].address)
+        assertEquals("11:30", stops[3].timeWindow?.startTime)
+        assertEquals("12:30", stops[3].timeWindow?.endTime)
+
+        // Stop 19: break row ignored, 4h slot duration preserved, no-title name preserved
+        assertEquals("Theresa Kay", stops[4].name)
+        assertEquals("+447547289037", stops[4].phone)
+        assertEquals("22 St. Benedict Road, York, YO23 1YA, United Kingdom", stops[4].address)
+        assertNotNull(stops[4].timeWindow)
+        assertEquals("10:00", stops[4].timeWindow?.startTime)
+        assertEquals("14:00", stops[4].timeWindow?.endTime)
+        assertEquals(4, stops[4].timeWindow?.durationHours)
+    }
+
+    @Test
+    fun `parses interleaved sortByPosition dispatch text when stop number follows customer name`() {
+        val interleaved = """
+            Route Summary
+            Dispatch: 16:00
+            Mrs Mel Brown (Order ID: 1041670695875) Phone: +447849332714
+            1
+            Millthorpe School, Nunthorpe Avenue, York, YO23 1WF, United Kingdom
+            07:30 Drop-off: Morrisons 69 kg Arrival: 08:24
+            -
+            5 Departure: 08:32
+            08:30
+            Delivery time: 8min
+            Miss Katie Hatfield (Order ID: 1594986428709) Phone: +447912530272
+            6
+            Fishergate, YO104AP, United Kingdom
+            09:00 Drop-off: Morrisons / Instructions: Funfishers club 26 kg Arrival: 09:11
+            -
+            3 Departure: 09:19
+            10:00
+            Delivery time: 8min
+        """.trimIndent()
+
+        assertEquals("16:00", DeliveryParser.extractDepartureTime(interleaved))
+
+        val stops = DeliveryParser.parseDeliveryList(interleaved)
+        assertEquals(2, stops.size)
+
+        assertEquals("Mrs Mel Brown", stops[0].name)
+        assertEquals("+447849332714", stops[0].phone)
+        assertEquals("Millthorpe School, Nunthorpe Avenue, York, YO23 1WF, United Kingdom", stops[0].address)
+        assertEquals("07:30", stops[0].timeWindow?.startTime)
+        assertEquals("08:30", stops[0].timeWindow?.endTime)
+
+        assertEquals("Miss Katie Hatfield", stops[1].name)
+        assertEquals("+447912530272", stops[1].phone)
+        assertEquals("Fishergate, YO104AP, United Kingdom", stops[1].address)
+        assertEquals("09:00", stops[1].timeWindow?.startTime)
+        assertEquals("10:00", stops[1].timeWindow?.endTime)
     }
 }

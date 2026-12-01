@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -519,7 +521,7 @@ fun ActiveRouteScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("quick_finder_search_input"),
-                    placeholder = { Text("Quick-Find: customer, address, order #", fontSize = 13.sp) },
+                    placeholder = { Text("Quick-Find: name, address, order #, drop #", fontSize = 13.sp) },
                     leadingIcon = {
                         Icon(imageVector = Icons.Default.Search, contentDescription = "Search", tint = colors.textMuted)
                     },
@@ -576,7 +578,7 @@ fun ActiveRouteScreen(
             }
         }
 
-        // Alternative Routes Switcher (Fastest / Shortest / Reverse - preserves delivered stops)
+        // Alternative Routes Switcher (Fastest / Shortest / Original - preserves delivered stops)
         if (activeDraft.alternativeRoutes.isNotEmpty()) {
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -654,12 +656,13 @@ fun ActiveRouteScreen(
 
         // DELIVERY STOP CARDS (Shown in List View AND directly underneath Map View)
         itemsIndexed(filteredStops, key = { _, stop -> stop.id }) { index, stop ->
+            val routeOrderIndex = activeDraft.stops.indexOfFirst { it.id == stop.id }.let { if (it >= 0) it else index }
             val isCurrentlyNavigating = activeDraft.isRecordingGps && activeDraft.activeNavigatingStopId == stop.id
             val isFocusedOnMap = viewMode == "map" && selectedMapStopId == stop.id
             val isNextStop = stop.id == nextStopId
             StopRowCard(
                 stop = stop,
-                index = index,
+                index = routeOrderIndex,
                 isNextStop = isNextStop,
                 isNavigatingNow = isCurrentlyNavigating,
                 isMapFocused = isFocusedOnMap,
@@ -689,6 +692,7 @@ fun ActiveRouteScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StopRowCard(
     stop: DeliveryStop,
@@ -782,7 +786,7 @@ fun StopRowCard(
                         )
                     } else {
                         Text(
-                            text = stop.dropNumber ?: "${index + 1}",
+                            text = "${index + 1}",
                             color = colors.onBrandPrimary,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Black
@@ -799,12 +803,45 @@ fun StopRowCard(
                         fontWeight = FontWeight.Bold,
                         color = colors.textPrimary
                     )
-                    Text(
-                        text = stop.orderId ?: "Delivery Stop #${stop.dropNumber ?: (index + 1)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted,
-                        fontSize = 12.sp
-                    )
+                    Spacer(modifier = Modifier.height(3.dp))
+                    val origDrop = stop.dropNumber ?: stop.sourceSequence.takeIf { it > 0 }?.toString()
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (!origDrop.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.accentContainer
+                            ) {
+                                Text(
+                                    text = "Drop #$origDrop",
+                                    color = colors.onAccentContainer,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        .testTag("stop_original_drop_${stop.id}")
+                                )
+                            }
+                        }
+                        if (!stop.orderId.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = colors.cardSurfaceVariant
+                            ) {
+                                Text(
+                                    text = "Order #${stop.orderId}",
+                                    color = colors.textMuted,
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        .testTag("stop_order_id_${stop.id}")
+                                )
+                            }
+                        }
+                    }
                 }
 
                 Spacer(modifier = Modifier.width(8.dp))

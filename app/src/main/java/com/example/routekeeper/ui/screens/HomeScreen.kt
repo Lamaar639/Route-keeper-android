@@ -172,7 +172,12 @@ fun HomeScreen(
 
                         // Next Stop & High-Contrast ETA Spotlight
                         if (nextStop != null) {
-                            val nextDropNum = nextStop.dropNumber ?: "${nextStopIndex + 1}"
+                            val nextRouteNum = "${nextStopIndex + 1}"
+                            val origDrop = nextStop.dropNumber ?: nextStop.sourceSequence.takeIf { it > 0 }?.toString()
+                            val paperworkRef = buildList {
+                                if (!origDrop.isNullOrBlank()) add("Drop #$origDrop")
+                                if (!nextStop.orderId.isNullOrBlank()) add("Order #${nextStop.orderId}")
+                            }.joinToString(" · ")
                             val nextEtaText = nextStop.estimatedArrival ?: draft.departureStartTime
                             Spacer(modifier = Modifier.height(12.dp))
                             Surface(
@@ -192,7 +197,7 @@ fun HomeScreen(
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "NEXT STOP #$nextDropNum",
+                                            text = "NEXT STOP #$nextRouteNum",
                                             fontSize = 10.sp,
                                             fontWeight = FontWeight.Black,
                                             color = colors.accent,
@@ -214,6 +219,17 @@ fun HomeScreen(
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
+                                        if (paperworkRef.isNotBlank()) {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = paperworkRef,
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = colors.accent,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     }
 
                                     Spacer(modifier = Modifier.width(10.dp))

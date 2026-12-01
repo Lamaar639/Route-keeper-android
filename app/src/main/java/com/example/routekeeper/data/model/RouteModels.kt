@@ -130,7 +130,7 @@ data class DeliveryStop(
 
 @Serializable
 data class AlternativeRouteOption(
-    val id: String, // "fastest", "shortest", "reverse"
+    val id: String, // "fastest", "shortest", "original"
     val title: String,
     val badge: String,
     val description: String,

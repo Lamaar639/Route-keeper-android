@@ -371,7 +371,7 @@ object RoutingService {
 
             result.add(
                 stop.copy(
-                    dropNumber = (i + 1).toString(),
+                    dropNumber = stop.dropNumber ?: stop.sourceSequence.takeIf { it > 0 }?.toString() ?: (i + 1).toString(),
                     estimatedArrival = arrivalStr,
                     estimatedDeparture = departureStr,
                     windowStatus = status
@@ -503,7 +503,24 @@ object RoutingService {
     }
 
     /**
-     * Orders stops according to mode ("fastest", "shortest", "reverse") while keeping
+     * Sorts stops into their original paperwork drop number order (numeric dropNumber first,
+     * falling back to original sourceSequence).
+     */
+    fun sortOriginalDropOrder(stops: List<DeliveryStop>): List<DeliveryStop> {
+        return stops.withIndex()
+            .sortedWith(
+                compareBy<IndexedValue<DeliveryStop>>(
+                    { it.value.dropNumber?.trim()?.toIntOrNull() ?: Int.MAX_VALUE },
+                    { if (it.value.sourceSequence > 0) it.value.sourceSequence else Int.MAX_VALUE },
+                    { it.value.dropNumber ?: "" },
+                    { it.index }
+                )
+            )
+            .map { it.value }
+    }
+
+    /**
+     * Orders stops according to mode ("fastest", "shortest", "original") while keeping
      * all prior delivery completion statuses intact.
      */
     fun reorderStopsForMode(
@@ -522,7 +539,7 @@ object RoutingService {
 
         val reordered = when (modeId.lowercase()) {
             "shortest" -> optimizeShortestTour(fastestBase)
-            "reverse" -> fastestBase.reversed()
+            "original" -> sortOriginalDropOrder(stops)
             else -> fastestBase // "fastest"
         }
 

@@ -98,7 +98,9 @@ class RouteRepository(context: Context? = null) {
         val shortestPath = RoutingService.optimizeShortestTour(scheduledStops)
             .mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
         val shortestDist = RoutingService.calculatePathDistanceMeters(shortestPath)
-        val reverseDist = RoutingService.calculatePathDistanceMeters(path.reversed())
+        val originalPath = RoutingService.sortOriginalDropOrder(scheduledStops)
+            .mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
+        val originalDist = RoutingService.calculatePathDistanceMeters(originalPath)
 
         val draft = RouteDraft(
             id = "draft-active-01",
@@ -119,7 +121,7 @@ class RouteRepository(context: Context? = null) {
             alternativeRoutes = listOf(
                 AlternativeRouteOption("fastest", "Fastest Flow", "Fastest", "Optimized by travel time", distance, distance / 450.0 * 60.0),
                 AlternativeRouteOption("shortest", "Shortest Miles", "Shortest", "Minimizes road odometer", shortestDist, shortestDist / 390.0 * 60.0),
-                AlternativeRouteOption("reverse", "Reverse Order", "Reverse", "Runs planned stops in reverse sequence", reverseDist, reverseDist / 416.0 * 60.0)
+                AlternativeRouteOption("original", "Original Route", "Original", "Follows original drop number order", originalDist, originalDist / 416.0 * 60.0)
             ),
             selectedAlternativeId = "fastest",
             speedLimitMph = 30f
@@ -562,7 +564,11 @@ class RouteRepository(context: Context? = null) {
                 if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null
             }
         )
-        val reverseDist = RoutingService.calculatePathDistanceMeters(path.reversed())
+        val originalDist = RoutingService.calculatePathDistanceMeters(
+            RoutingService.sortOriginalDropOrder(saved.stops).mapNotNull {
+                if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null
+            }
+        )
 
         _activeDraft.value = RouteDraft(
             id = saved.id,
@@ -583,7 +589,7 @@ class RouteRepository(context: Context? = null) {
             alternativeRoutes = listOf(
                 AlternativeRouteOption("fastest", "Fastest Flow", "Fastest", "Optimized by travel time", saved.distanceMeters, saved.durationSeconds),
                 AlternativeRouteOption("shortest", "Shortest Miles", "Shortest", "Minimizes road odometer", shortestDist, shortestDist / 390.0 * 60.0),
-                AlternativeRouteOption("reverse", "Reverse Order", "Reverse", "Runs planned stops in reverse sequence", reverseDist, reverseDist / 416.0 * 60.0)
+                AlternativeRouteOption("original", "Original Route", "Original", "Follows original drop number order", originalDist, originalDist / 416.0 * 60.0)
             ),
             selectedAlternativeId = "fastest",
             trackSegments = saved.trackSegments,

@@ -623,14 +623,14 @@ class RouteViewModel(
                 val shortestCoords = RoutingService.optimizeShortestTour(scheduled)
                     .mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
                 val shortestDist = RoutingService.calculatePathDistanceMeters(shortestCoords)
-                val reverseDist = RoutingService.calculatePathDistanceMeters(
-                    scheduled.mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }.reversed()
-                )
+                val originalCoords = RoutingService.sortOriginalDropOrder(scheduled)
+                    .mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
+                val originalDist = RoutingService.calculatePathDistanceMeters(originalCoords)
 
                 val alternatives = listOf(
                     AlternativeRouteOption("fastest", "Fastest Flow", "Fastest", "Optimized by travel time", distance, duration),
                     AlternativeRouteOption("shortest", "Shortest Miles", "Shortest", "Minimizes road odometer", shortestDist, shortestDist / 390.0 * 60.0),
-                    AlternativeRouteOption("reverse", "Reverse Order", "Reverse", "Runs planned stops in reverse order", reverseDist, reverseDist / 416.0 * 60.0)
+                    AlternativeRouteOption("original", "Original Route", "Original", "Follows original drop number order", originalDist, originalDist / 416.0 * 60.0)
                 )
 
                 val latestLiveDraft = activeDraft.value?.takeIf { it.id == currentDraft.id } ?: currentDraft

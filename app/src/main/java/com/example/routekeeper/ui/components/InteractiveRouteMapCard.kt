@@ -35,6 +35,7 @@ import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Directions
 import androidx.compose.material.icons.filled.ExpandLess
@@ -229,7 +230,13 @@ fun InteractiveRouteMapCard(
             ) {
                 itemsIndexed(locatableStops, key = { _, (_, stop) -> stop.id }) { _, (listIdx, stop) ->
                     val isSelected = stop.id == selectedStopId
-                    val dropLabel = stop.dropNumber ?: "${listIdx + 1}"
+                    val routeSeq = "${listIdx + 1}"
+                    val origDrop = stop.dropNumber ?: stop.sourceSequence.takeIf { it > 0 }?.toString()
+                    val chipText = if (origDrop != null && origDrop != routeSeq) {
+                        "#$routeSeq ${stop.name.take(10)} (D#$origDrop)"
+                    } else {
+                        "#$routeSeq ${stop.name.take(14)}"
+                    }
                     FilterChip(
                         selected = isSelected,
                         onClick = {
@@ -238,14 +245,26 @@ fun InteractiveRouteMapCard(
                             centerCoord = Coordinate(stop.latitude!!, stop.longitude!!)
                             zoomLevel = zoomLevel.coerceAtLeast(16.0f)
                         },
+                        leadingIcon = if (stop.delivered) {
+                            {
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "Completed",
+                                    tint = if (isSelected) colors.onBrandPrimary else colors.deliveredAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        } else null,
                         label = {
                             Text(
-                                text = "#$dropLabel ${stop.name.take(14)}",
+                                text = chipText,
                                 fontSize = 11.sp,
                                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                             )
                         },
                         colors = FilterChipDefaults.filterChipColors(
+                            containerColor = if (stop.delivered) colors.deliveredBg else colors.cardSurface,
+                            labelColor = if (stop.delivered) colors.deliveredAccent else colors.textPrimary,
                             selectedContainerColor = colors.brandPrimary,
                             selectedLabelColor = colors.onBrandPrimary
                         ),
@@ -326,7 +345,7 @@ fun InteractiveRouteMapCard(
         if (selectedStop != null) {
             SelectedMapDropDetailCard(
                 stop = selectedStop,
-                stopNumber = selectedStop.dropNumber ?: "${selectedDisplayIndex + 1}",
+                stopNumber = "${selectedDisplayIndex + 1}",
                 isNavigating = activeNavigatingStopId == selectedStop.id,
                 onDismiss = { onSelectStop(null) },
                 onOpenDetail = { onOpenStopDetail(selectedStop) },
@@ -395,7 +414,7 @@ fun InteractiveRouteMapCard(
                         ) {
                             SelectedMapDropDetailCard(
                                 stop = selectedStop,
-                                stopNumber = selectedStop.dropNumber ?: "${selectedDisplayIndex + 1}",
+                                stopNumber = "${selectedDisplayIndex + 1}",
                                 isNavigating = activeNavigatingStopId == selectedStop.id,
                                 onDismiss = { onSelectStop(null) },
                                 onOpenDetail = {
@@ -534,7 +553,72 @@ private fun TrafficLegendSummaryCard(
                 TrafficLegendChip(color = TrafficModerateAmber, label = "Moderate")
                 TrafficLegendChip(color = TrafficClearGreen, label = "Clear")
             }
+
+            // Stop Pin Key (Pending vs Completed vs Active Navigation)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                PinStatusLegendItem(
+                    fillColor = colors.brandPrimary,
+                    ringColor = colors.brandPrimary,
+                    textColor = colors.onBrandPrimary,
+                    symbol = "1",
+                    label = "Pending Stop"
+                )
+                PinStatusLegendItem(
+                    fillColor = if (colors.isDark) Color(0xFF1E293B) else Color(0xFFF1F5F9),
+                    ringColor = Color(0xFF64748B),
+                    textColor = if (colors.isDark) Color(0xFF34D399) else Color(0xFF059669),
+                    symbol = "✓",
+                    label = "Completed"
+                )
+                PinStatusLegendItem(
+                    fillColor = colors.navAccent,
+                    ringColor = colors.navAccent,
+                    textColor = Color.White,
+                    symbol = "●",
+                    label = "Navigating"
+                )
+            }
         }
+    }
+}
+
+@Composable
+private fun PinStatusLegendItem(
+    fillColor: Color,
+    ringColor: Color,
+    textColor: Color,
+    symbol: String,
+    label: String
+) {
+    val colors = RouteTheme.colors
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Box(
+            modifier = Modifier
+                .size(16.dp)
+                .clip(CircleShape)
+                .background(fillColor)
+                .border(1.5.dp, ringColor, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = symbol,
+                color = textColor,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Black,
+                lineHeight = 9.sp
+            )
+        }
+        Spacer(modifier = Modifier.width(5.dp))
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = colors.textMuted
+        )
     }
 }
 
@@ -1168,65 +1252,111 @@ private fun InteractiveMapViewport(
                 drawCircle(color = Color.White, radius = 3.5.dp.toPx(), center = livePt)
             }
 
-            // 5. Draw Interactive Drop Pins with Numbers & Street Labels
+            // 5. Draw Interactive Drop Pins with Distinct Pending vs Completed Visuals
             stopScreenPts.forEach { (origIdx, stop, pt) ->
                 val isSelected = stop.id == selectedStopId
                 val isNav = stop.id == activeNavigatingStopId
-                val pinColor = when {
-                    isSelected -> colors.warningAccent
-                    isNav -> colors.navAccent
-                    stop.delivered -> colors.deliveredAccent
-                    else -> colors.brandPrimary
+                val isCompletedPin = stop.delivered && !isNav
+
+                val outerR = when {
+                    isSelected -> 18.dp.toPx()
+                    isCompletedPin -> 12.5.dp.toPx()
+                    else -> 14.5.dp.toPx()
                 }
-                val numTextColor = when {
-                    isSelected -> Color.White
-                    isNav -> Color.White
-                    stop.delivered -> colors.onDelivered
-                    else -> colors.onBrandPrimary
-                }
-                val outerR = if (isSelected) 18.dp.toPx() else 14.dp.toPx()
 
                 if (isSelected) {
                     drawCircle(
-                        color = colors.warningAccent.copy(alpha = 0.28f),
+                        color = colors.warningAccent.copy(alpha = 0.30f),
                         radius = 25.dp.toPx(),
                         center = pt
                     )
                 }
-                drawCircle(color = pinColor, radius = outerR, center = pt)
-                drawCircle(color = colors.cardSurface, radius = outerR - 3.dp.toPx(), center = pt)
-                drawCircle(color = pinColor, radius = outerR - 5.dp.toPx(), center = pt)
 
-                val numText = stop.dropNumber ?: "${origIdx + 1}"
-                val numLayout = textMeasurer.measure(
-                    text = numText,
-                    style = TextStyle(
-                        color = numTextColor,
-                        fontSize = if (isSelected) 12.sp else 10.sp,
-                        fontWeight = FontWeight.Black
+                if (isCompletedPin) {
+                    // Completed delivery pin: recessed neutral slate ring + light neutral core + crisp emerald checkmark
+                    val ringColor = if (isSelected) colors.warningAccent else Color(0xFF64748B)
+                    val innerFill = when {
+                        isSelected -> colors.deliveredAccent
+                        colors.isDark -> Color(0xFF1E293B)
+                        else -> Color(0xFFF1F5F9)
+                    }
+                    val tickColor = when {
+                        isSelected -> Color.White
+                        colors.isDark -> Color(0xFF34D399)
+                        else -> Color(0xFF059669)
+                    }
+
+                    drawCircle(color = ringColor, radius = outerR, center = pt)
+                    drawCircle(color = innerFill, radius = outerR - 2.5.dp.toPx(), center = pt)
+
+                    val r = outerR * 0.48f
+                    val checkPath = Path().apply {
+                        moveTo(pt.x - r * 0.85f, pt.y + r * 0.05f)
+                        lineTo(pt.x - r * 0.15f, pt.y + r * 0.72f)
+                        lineTo(pt.x + r * 0.92f, pt.y - r * 0.65f)
+                    }
+                    drawPath(
+                        path = checkPath,
+                        color = tickColor,
+                        style = Stroke(
+                            width = if (isSelected) 3.dp.toPx() else 2.5.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round
+                        )
                     )
-                )
-                drawText(
-                    textLayoutResult = numLayout,
-                    topLeft = Offset(
-                        pt.x - numLayout.size.width / 2f,
-                        pt.y - numLayout.size.height / 2f
+                } else {
+                    // Pending or actively navigating stop pin: vivid solid fill + bold sequence number
+                    val pinColor = when {
+                        isSelected -> colors.warningAccent
+                        isNav -> colors.navAccent
+                        else -> colors.brandPrimary
+                    }
+                    val numTextColor = when {
+                        isSelected -> Color.White
+                        isNav -> Color.White
+                        else -> colors.onBrandPrimary
+                    }
+
+                    drawCircle(color = pinColor, radius = outerR, center = pt)
+                    drawCircle(color = colors.cardSurface, radius = outerR - 3.dp.toPx(), center = pt)
+                    drawCircle(color = pinColor, radius = outerR - 5.dp.toPx(), center = pt)
+
+                    val numText = "${origIdx + 1}"
+                    val numLayout = textMeasurer.measure(
+                        text = numText,
+                        style = TextStyle(
+                            color = numTextColor,
+                            fontSize = if (isSelected) 12.sp else 10.sp,
+                            fontWeight = FontWeight.Black
+                        )
                     )
-                )
+                    drawText(
+                        textLayoutResult = numLayout,
+                        topLeft = Offset(
+                            pt.x - numLayout.size.width / 2f,
+                            pt.y - numLayout.size.height / 2f
+                        )
+                    )
+                }
 
                 // Show street callout pill when zoomed in closely or selected
                 if (isSelected || clampedZoom >= 14.2f) {
+                    val baseName = if (isCompletedPin) "✓ ${stop.name.take(14)}" else stop.name.take(16)
                     val label = if (isSelected && stop.timeWindow != null) {
-                        "${stop.name.take(15)} · ${stop.timeWindow.startTime}-${stop.timeWindow.endTime}"
+                        "$baseName · ${stop.timeWindow.startTime}-${stop.timeWindow.endTime}"
                     } else {
-                        stop.name.take(16)
+                        baseName
                     }
                     val labelLayout = textMeasurer.measure(
                         text = label,
                         style = TextStyle(
-                            color = if (isSelected) colors.onBrandPrimary else colors.textPrimary,
+                            color = when {
+                                isSelected -> colors.onBrandPrimary
+                                isCompletedPin -> colors.textMuted
+                                else -> colors.textPrimary
+                            },
                             fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = if (isCompletedPin && !isSelected) FontWeight.Medium else FontWeight.Bold
                         )
                     )
                     val padH = 6.dp.toPx()
@@ -1236,7 +1366,11 @@ private fun InteractiveMapViewport(
                     val boxLeft = pt.x - boxW / 2f
                     val boxTop = pt.y - outerR - boxH - 4.dp.toPx()
                     drawRoundRect(
-                        color = if (isSelected) colors.brandPrimary else colors.cardSurface.copy(alpha = 0.94f),
+                        color = when {
+                            isSelected -> colors.brandPrimary
+                            isCompletedPin -> colors.cardSurface.copy(alpha = 0.85f)
+                            else -> colors.cardSurface.copy(alpha = 0.94f)
+                        },
                         topLeft = Offset(boxLeft, boxTop),
                         size = androidx.compose.ui.geometry.Size(boxW, boxH),
                         cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx(), 6.dp.toPx())
@@ -1483,8 +1617,13 @@ private fun SelectedMapDropDetailCard(
                             fontWeight = FontWeight.Bold,
                             color = colors.textPrimary
                         )
+                        val origDrop = stop.dropNumber ?: stop.sourceSequence.takeIf { it > 0 }?.toString()
+                        val paperworkMeta = buildList {
+                            if (!origDrop.isNullOrBlank()) add("Drop #$origDrop")
+                            if (!stop.orderId.isNullOrBlank()) add("Order #${stop.orderId}")
+                        }.joinToString(" · ").ifEmpty { "Stop #$stopNumber" }
                         Text(
-                            text = stop.orderId ?: "Stop #$stopNumber",
+                            text = paperworkMeta,
                             fontSize = 11.sp,
                             color = colors.textMuted
                         )

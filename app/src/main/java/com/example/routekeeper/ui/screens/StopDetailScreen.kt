@@ -130,15 +130,22 @@ fun StopDetailScreen(
 
                 Spacer(modifier = Modifier.width(12.dp))
 
+                val routeOrder = draft?.stops?.indexOfFirst { it.id == liveStop.id }?.takeIf { it >= 0 }?.plus(1)
+                val origDrop = liveStop.dropNumber ?: liveStop.sourceSequence.takeIf { it > 0 }?.toString()
+                val paperworkLine = buildList {
+                    if (!origDrop.isNullOrBlank()) add("Paperwork Drop #$origDrop")
+                    if (!liveStop.orderId.isNullOrBlank()) add("Order #${liveStop.orderId}")
+                }.joinToString(" · ").ifEmpty { "Delivery Package" }
+
                 Column {
                     Text(
-                        text = "Stop ${liveStop.dropNumber ?: liveStop.sourceSequence}",
+                        text = if (routeOrder != null) "Route Stop #$routeOrder" else "Stop ${origDrop ?: liveStop.sourceSequence}",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
                         color = colors.brandPrimary
                     )
                     Text(
-                        text = liveStop.orderId ?: "Delivery Package",
+                        text = paperworkLine,
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textMuted
                     )
