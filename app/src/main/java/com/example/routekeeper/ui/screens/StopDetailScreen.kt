@@ -58,6 +58,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.routekeeper.data.model.DeliveryStop
+import com.example.routekeeper.data.model.GeocodeStatus
+import com.example.routekeeper.ui.components.StopLocationMapCard
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.util.rememberRouteHapticController
 import com.example.routekeeper.ui.viewmodel.RouteViewModel
@@ -70,6 +72,7 @@ fun StopDetailScreen(
 ) {
     val context = LocalContext.current
     val draft by viewModel.activeDraft.collectAsState()
+    val isBatterySaverActive by viewModel.isBatterySaverActive.collectAsState()
     val liveStop = draft?.stops?.find { it.id == stop.id } ?: stop
     val colors = RouteTheme.colors
     val haptics = rememberRouteHapticController()
@@ -151,6 +154,20 @@ fun StopDetailScreen(
                     )
                 }
             }
+        }
+
+        // Top Section Delivery Location Map
+        item {
+            StopLocationMapCard(
+                stop = liveStop,
+                allStops = draft?.stops ?: listOf(liveStop),
+                plannedPath = draft?.path ?: emptyList(),
+                trafficSegments = draft?.trafficSegments ?: emptyList(),
+                routingMode = draft?.routingMode ?: com.example.routekeeper.data.model.RoutingMode.NOT_PLANNED,
+                lowDetailMap = isBatterySaverActive,
+                onRetryLocate = { viewModel.updateStopAddress(liveStop.id, liveStop.address) },
+                onNavigateStop = { navigateWithAutoGps() }
+            )
         }
 
         // Customer & Status Card
@@ -322,9 +339,17 @@ fun StopDetailScreen(
                     if (liveStop.latitude != null && liveStop.longitude != null) {
                         Spacer(modifier = Modifier.height(8.dp))
                         Text(
-                            text = "Coordinates: ${"%.5f".format(liveStop.latitude)}, ${"%.5f".format(liveStop.longitude)} · ${liveStop.geocodedBy ?: "OpenStreetMap"}",
+                            text = "Coordinates: ${"%.5f".format(liveStop.latitude)}, ${"%.5f".format(liveStop.longitude)} · ${liveStop.geocodedBy ?: "Verified"}",
                             style = MaterialTheme.typography.labelSmall,
                             color = colors.textMuted
+                        )
+                    } else if (liveStop.geocodeStatus == GeocodeStatus.NOT_FOUND) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = liveStop.geocodeError ?: "Could not verify address location. Tap Edit to adjust.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.dangerText,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }

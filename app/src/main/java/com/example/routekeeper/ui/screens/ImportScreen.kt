@@ -33,7 +33,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
@@ -42,6 +41,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
@@ -227,14 +227,14 @@ fun ImportScreen(
                                     }
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = "PDF Route Sheet",
+                                            text = "PDF & Camera Route Sheet",
                                             style = MaterialTheme.typography.titleMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = colors.onHeroPrimary
                                         )
                                         Spacer(modifier = Modifier.height(2.dp))
                                         Text(
-                                            text = "Automatically pairs names, addresses, phones & delivery time slots",
+                                            text = "Automatically pairs names, addresses, phones & slots from PDFs or route photos",
                                             fontSize = 12.5.sp,
                                             lineHeight = 17.sp,
                                             color = colors.onHeroMuted
@@ -242,29 +242,65 @@ fun ImportScreen(
                                     }
                                 }
 
-                                Button(
-                                    onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("pick_pdf_manifest_button"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = colors.accent,
-                                        contentColor = colors.onAccent
-                                    )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.UploadFile,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = if (isImportingPdf) "Reading PDF..." else "Choose PDF File",
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                    Button(
+                                        onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 50.dp)
+                                            .testTag("pick_pdf_manifest_button"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.accent,
+                                            contentColor = colors.onAccent
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.UploadFile,
+                                            contentDescription = null,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = if (isImportingPdf) "Reading PDF..." else "Choose PDF File",
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = { viewModel.openCameraCaptureDialog() },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 50.dp)
+                                            .testTag("pick_camera_manifest_button"),
+                                        shape = RoundedCornerShape(12.dp),
+                                        border = BorderStroke(1.2.dp, colors.accent.copy(alpha = 0.75f)),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = colors.heroCardBg.copy(alpha = 0.55f),
+                                            contentColor = colors.onHeroPrimary
+                                        ),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PhotoCamera,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Camera Scan",
+                                            fontSize = 13.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
+                                        )
+                                    }
                                 }
                             }
 
@@ -507,20 +543,6 @@ fun ImportScreen(
                                     }
                                 )
 
-                                QuickActionPill(
-                                    label = "Load Sample",
-                                    icon = Icons.Default.AutoAwesome,
-                                    containerColor = colors.cardSurfaceVariant,
-                                    contentColor = colors.brandPrimary,
-                                    borderColor = colors.borderSubtle,
-                                    modifier = Modifier.testTag("load_sample_manifest_button"),
-                                    onClick = {
-                                        viewModel.clearPdfImportStatus()
-                                        viewModel.setManifestInputText(DeliveryParser.SAMPLE_DELIVERY_NOTE_TEXT)
-                                        isEditorCollapsed = false
-                                    }
-                                )
-
                                 if (manifestText.isNotBlank()) {
                                     QuickActionPill(
                                         label = "Clear",
@@ -703,7 +725,7 @@ fun ImportScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = "Choose a PDF route sheet above, paste copied text, or tap Load Sample to preview stops here.",
+                                    text = "Choose a PDF route sheet above or paste manifest text to preview stops here.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = colors.textMuted,
                                     textAlign = TextAlign.Center

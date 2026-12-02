@@ -6,13 +6,14 @@ import com.example.routekeeper.data.model.AppThemeId
 import com.example.routekeeper.data.model.Coordinate
 import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.model.GeocodeStatus
+import com.example.routekeeper.data.model.GoogleMapsTrafficReport
 import com.example.routekeeper.data.model.GpsBreadcrumb
 import com.example.routekeeper.data.model.GpsTrackSegment
 import com.example.routekeeper.data.model.MapPreferences
 import com.example.routekeeper.data.model.RouteDraft
 import com.example.routekeeper.data.model.RoutingMode
 import com.example.routekeeper.data.model.SavedRoute
-import com.example.routekeeper.data.service.DeliveryParser
+import com.example.routekeeper.data.service.GoogleMapsTrafficService
 import com.example.routekeeper.data.service.RoadNavigationResult
 import com.example.routekeeper.data.service.RoutingService
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,10 +50,6 @@ class RouteRepository(context: Context? = null) {
     private val _preferences = MutableStateFlow(loadPersistedPreferences())
     val preferences: StateFlow<MapPreferences> = _preferences.asStateFlow()
 
-    init {
-        initSampleData()
-    }
-
     private fun loadPersistedPreferences(): MapPreferences {
         val sp = sharedPrefs ?: return MapPreferences()
         val themeName = sp.getString("app_theme", AppThemeId.FOREST_PINE.name)
@@ -64,86 +61,8 @@ class RouteRepository(context: Context? = null) {
             audioAlertsEnabled = sp.getBoolean("audio_alerts_enabled", true),
             useKmh = sp.getBoolean("use_kmh", false),
             gpsIntervalSeconds = sp.getInt("gps_interval_seconds", 5).coerceIn(1, 5),
+            batterySaverEnabled = sp.getBoolean("battery_saver_enabled", false),
             appTheme = parsedTheme
-        )
-    }
-
-    private fun initSampleData() {
-        val parsed = DeliveryParser.parseDeliveryList(DeliveryParser.SAMPLE_DELIVERY_NOTE_TEXT)
-        val extractedDeparture = DeliveryParser.extractDepartureTime(DeliveryParser.SAMPLE_DELIVERY_NOTE_TEXT)
-        val startTime = extractedDeparture ?: "09:00"
-        val defaultCoords = listOf(
-            Coordinate(51.503364, -0.127625),
-            Coordinate(51.523767, -0.158556),
-            Coordinate(51.521740, -0.125740),
-            Coordinate(51.511746, -0.123997),
-            Coordinate(51.508039, -0.128069),
-            Coordinate(51.505500, -0.090800)
-        )
-
-        val geocodedStops = parsed.mapIndexed { idx, st ->
-            val c = defaultCoords.getOrElse(idx) { Coordinate(51.5074, -0.1278) }
-            st.copy(
-                latitude = c.latitude,
-                longitude = c.longitude,
-                geocodeStatus = GeocodeStatus.LOCATED
-            )
-        }
-
-        val optimized = RoutingService.optimizeTour(geocodedStops, startTime, 6.5)
-        val scheduledStops = RoutingService.calculateSchedule(optimized, startTime, 6.5)
-        val path = scheduledStops.map { Coordinate(it.latitude!!, it.longitude!!) }
-        val distance = RoutingService.calculatePathDistanceMeters(path)
-
-        val shortestPath = RoutingService.optimizeShortestTour(scheduledStops)
-            .mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
-        val shortestDist = RoutingService.calculatePathDistanceMeters(shortestPath)
-        val originalPath = RoutingService.sortOriginalDropOrder(scheduledStops)
-            .mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
-        val originalDist = RoutingService.calculatePathDistanceMeters(originalPath)
-
-        val draft = RouteDraft(
-            id = "draft-active-01",
-            name = "North-West Express",
-            sourceName = "Central Metro Dispatch",
-            createdAt = "12 Oct 2026",
-            stops = scheduledStops,
-            baseFastestOrderIds = scheduledStops.map { it.id },
-            path = path,
-            routingMode = RoutingMode.ROAD_NETWORK,
-            distanceMeters = distance,
-            durationSeconds = (distance / 416.0 * 60.0),
-            departureStartTime = startTime,
-            wasDepartureAutoExtracted = extractedDeparture != null,
-            defaultDwellMinutes = 6.5,
-            restStopCount = 2,
-            waitStops = RoutingService.generateQuietWaitStops(scheduledStops, 2),
-            alternativeRoutes = listOf(
-                AlternativeRouteOption("fastest", "Fastest Flow", "Fastest", "Optimized by travel time", distance, distance / 450.0 * 60.0),
-                AlternativeRouteOption("shortest", "Shortest Miles", "Shortest", "Minimizes road odometer", shortestDist, shortestDist / 390.0 * 60.0),
-                AlternativeRouteOption("original", "Original Route", "Original", "Follows original drop number order", originalDist, originalDist / 416.0 * 60.0)
-            ),
-            selectedAlternativeId = "fastest",
-            speedLimitMph = 30f
-        )
-        _activeDraft.value = draft
-
-        val pastStops = scheduledStops.take(4).map { it.copy(delivered = false, deliveredAt = null) }
-        _savedRoutes.value = listOf(
-            SavedRoute(
-                id = "route-hist-01",
-                name = "Southwark Courier Run",
-                sourceName = "Morning Manifest B",
-                createdAt = "11 Oct 2026",
-                savedAt = "11 Oct 2026, 14:30",
-                stops = pastStops,
-                path = pastStops.map { Coordinate(it.latitude!!, it.longitude!!) },
-                routingMode = RoutingMode.ROAD_NETWORK,
-                distanceMeters = 8400.0,
-                durationSeconds = 1920.0,
-                departureStartTime = "08:30",
-                speedLimitMph = 30f
-            )
         )
     }
 
@@ -187,15 +106,18 @@ class RouteRepository(context: Context? = null) {
             val newDist = RoutingService.calculatePathDistanceMeters(newPath)
             val matchedOpt = current.alternativeRoutes.find { it.id == modeId }
 
+            val nextDuration = matchedOpt?.durationSeconds ?: (newDist / 416.0 * 60.0)
             current.copy(
                 stops = scheduled,
                 path = newPath,
                 trafficSegments = emptyList(),
                 routeSteps = emptyList(),
-                trafficSummary = "Updating road navigation & traffic...",
+                trafficSummary = "Updating road navigation & live Google Maps traffic...",
+                mapsTrafficReport = null,
                 selectedAlternativeId = modeId,
                 distanceMeters = matchedOpt?.distanceMeters ?: newDist,
-                durationSeconds = matchedOpt?.durationSeconds ?: (newDist / 416.0 * 60.0)
+                durationSeconds = nextDuration,
+                baseDurationSeconds = nextDuration
             )
         }
     }
@@ -209,25 +131,90 @@ class RouteRepository(context: Context? = null) {
             if (current == null || current.id != draftId || current.selectedAlternativeId != expectedModeId) {
                 return@update current
             }
+            val resolvedBaseDuration = if (result.durationSeconds > 0.0) result.durationSeconds else current.durationSeconds
+            val existingReport = current.mapsTrafficReport
+            val (finalSegments, finalSteps) = if (existingReport != null && result.trafficSegments.isNotEmpty()) {
+                GoogleMapsTrafficService.applyGoogleMapsReportToTraffic(
+                    segments = result.trafficSegments,
+                    steps = result.steps,
+                    report = existingReport
+                )
+            } else {
+                result.trafficSegments to result.steps
+            }
+            val finalDuration = if (existingReport != null) {
+                resolvedBaseDuration + existingReport.estimatedDelayMinutes * 60.0
+            } else {
+                resolvedBaseDuration
+            }
             val updatedAlternatives = current.alternativeRoutes.map { opt ->
                 if (opt.id == expectedModeId && result.distanceMeters > 0.0) {
                     opt.copy(
                         distanceMeters = result.distanceMeters,
-                        durationSeconds = result.durationSeconds
+                        durationSeconds = finalDuration
                     )
                 } else opt
             }
             current.copy(
                 path = result.path,
-                routeSteps = result.steps,
-                trafficSegments = result.trafficSegments,
-                trafficSummary = result.trafficSummary,
+                routeSteps = finalSteps,
+                trafficSegments = finalSegments,
+                trafficSummary = existingReport?.let {
+                    buildMapsMergedSummary(it)
+                } ?: result.trafficSummary,
                 routingMode = result.routingMode,
                 distanceMeters = if (result.distanceMeters > 0.0) result.distanceMeters else current.distanceMeters,
-                durationSeconds = if (result.durationSeconds > 0.0) result.durationSeconds else current.durationSeconds,
+                durationSeconds = finalDuration,
+                baseDurationSeconds = resolvedBaseDuration,
                 alternativeRoutes = updatedAlternatives
             )
         }
+    }
+
+    fun applyGoogleMapsTrafficReport(
+        draftId: String,
+        expectedModeId: String,
+        report: GoogleMapsTrafficReport
+    ) {
+        _activeDraft.update { current ->
+            if (current == null || current.id != draftId || current.selectedAlternativeId != expectedModeId) {
+                return@update current
+            }
+            val (adjustedSegments, adjustedSteps) = if (current.trafficSegments.isNotEmpty()) {
+                GoogleMapsTrafficService.applyGoogleMapsReportToTraffic(
+                    segments = current.trafficSegments,
+                    steps = current.routeSteps,
+                    report = report
+                )
+            } else {
+                current.trafficSegments to current.routeSteps
+            }
+            val baseDur = if (current.baseDurationSeconds > 0.0) current.baseDurationSeconds else current.durationSeconds
+            val totalDur = baseDur + (report.estimatedDelayMinutes * 60.0)
+            val updatedAlternatives = current.alternativeRoutes.map { opt ->
+                if (opt.id == expectedModeId) {
+                    opt.copy(durationSeconds = totalDur)
+                } else opt
+            }
+            current.copy(
+                routeSteps = adjustedSteps,
+                trafficSegments = adjustedSegments,
+                trafficSummary = buildMapsMergedSummary(report),
+                mapsTrafficReport = report,
+                baseDurationSeconds = baseDur,
+                durationSeconds = totalDur,
+                alternativeRoutes = updatedAlternatives
+            )
+        }
+    }
+
+    private fun buildMapsMergedSummary(report: GoogleMapsTrafficReport): String {
+        val delayTag = if (report.estimatedDelayMinutes > 0) {
+            "+${report.estimatedDelayMinutes} min delay"
+        } else {
+            "No major delay"
+        }
+        return "Google Maps Live ($delayTag) · ${report.trafficSummary.take(100)}"
     }
 
     fun getAllHistoricalBreadcrumbs(): List<GpsBreadcrumb> {
@@ -313,6 +300,7 @@ class RouteRepository(context: Context? = null) {
             combinedSegmentCount = 0,
             combinedBreadcrumbCount = 0
         )
+        var completedDraftSnapshot: RouteDraft? = null
 
         _activeDraft.update { current ->
             if (current == null) return@update null
@@ -358,7 +346,7 @@ class RouteRepository(context: Context? = null) {
                 combinedBreadcrumbCount = combinedTrack.size
             )
 
-            current.copy(
+            val updatedDraft = current.copy(
                 stops = updatedStops,
                 trackSegments = updatedSegments,
                 activeNavigatingStopId = if (shouldStop) null else current.activeNavigatingStopId,
@@ -366,21 +354,71 @@ class RouteRepository(context: Context? = null) {
                 isTrackCombined = allCompleted,
                 actualTrack = combinedTrack
             )
+            completedDraftSnapshot = if (toggledToDelivered && allCompleted) updatedDraft else null
+            updatedDraft
+        }
+
+        completedDraftSnapshot?.let { completedDraft ->
+            upsertCompletedRouteToHistory(completedDraft)
         }
 
         return result
     }
 
-    fun updateStopAddress(stopId: String, newAddress: String, coord: Coordinate?) {
+    private fun upsertCompletedRouteToHistory(draft: RouteDraft) {
+        val dateStr = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date())
+        val finalTrack = if (draft.trackSegments.isNotEmpty()) {
+            RoutingService.combineTrackSegments(draft.trackSegments, draft.actualTrack)
+        } else {
+            draft.actualTrack
+        }
+        val historyId = if (draft.id.startsWith("completed-")) draft.id else "completed-${draft.id}"
+        val saved = SavedRoute(
+            id = historyId,
+            name = draft.name,
+            sourceName = draft.sourceName,
+            createdAt = draft.createdAt,
+            savedAt = dateStr,
+            stops = draft.stops,
+            path = draft.path,
+            routeSteps = draft.routeSteps,
+            trafficSegments = draft.trafficSegments,
+            trafficSummary = draft.trafficSummary,
+            mapsTrafficReport = draft.mapsTrafficReport,
+            routingMode = draft.routingMode,
+            distanceMeters = draft.distanceMeters,
+            durationSeconds = draft.durationSeconds,
+            departureStartTime = draft.departureStartTime,
+            trackSegments = draft.trackSegments,
+            isTrackCombined = true,
+            actualTrack = finalTrack,
+            routeStartedAt = draft.routeStartedAt,
+            speedLimitMph = draft.speedLimitMph
+        )
+        _savedRoutes.update { existing ->
+            listOf(saved) + existing.filterNot { it.id == historyId || it.id == draft.id }
+        }
+    }
+
+    fun updateStopAddress(
+        stopId: String,
+        newAddress: String,
+        coord: Coordinate?,
+        geocodeStatus: GeocodeStatus = if (coord != null) GeocodeStatus.LOCATED else GeocodeStatus.NOT_FOUND,
+        geocodeError: String? = null,
+        geocodedBy: String? = null
+    ) {
         _activeDraft.update { current ->
             if (current == null) return@update null
             val updated = current.stops.map { st ->
                 if (st.id == stopId) {
                     st.copy(
                         address = newAddress,
-                        latitude = coord?.latitude ?: st.latitude,
-                        longitude = coord?.longitude ?: st.longitude,
-                        geocodeStatus = if (coord != null) GeocodeStatus.LOCATED else st.geocodeStatus
+                        latitude = coord?.latitude,
+                        longitude = coord?.longitude,
+                        geocodeStatus = geocodeStatus,
+                        geocodeError = geocodeError,
+                        geocodedBy = geocodedBy
                     )
                 } else st
             }
@@ -539,6 +577,7 @@ class RouteRepository(context: Context? = null) {
             routeSteps = current.routeSteps,
             trafficSegments = current.trafficSegments,
             trafficSummary = current.trafficSummary,
+            mapsTrafficReport = current.mapsTrafficReport,
             routingMode = current.routingMode,
             distanceMeters = current.distanceMeters,
             durationSeconds = current.durationSeconds,
@@ -581,9 +620,11 @@ class RouteRepository(context: Context? = null) {
             routeSteps = saved.routeSteps,
             trafficSegments = saved.trafficSegments,
             trafficSummary = saved.trafficSummary,
+            mapsTrafficReport = saved.mapsTrafficReport,
             routingMode = saved.routingMode,
             distanceMeters = saved.distanceMeters,
             durationSeconds = saved.durationSeconds,
+            baseDurationSeconds = saved.durationSeconds,
             departureStartTime = saved.departureStartTime,
             wasDepartureAutoExtracted = true,
             alternativeRoutes = listOf(
@@ -614,6 +655,7 @@ class RouteRepository(context: Context? = null) {
             ?.putBoolean("audio_alerts_enabled", sanitized.audioAlertsEnabled)
             ?.putBoolean("use_kmh", sanitized.useKmh)
             ?.putInt("gps_interval_seconds", sanitized.gpsIntervalSeconds)
+            ?.putBoolean("battery_saver_enabled", sanitized.batterySaverEnabled)
             ?.putString("app_theme", sanitized.appTheme.name)
             ?.apply()
     }

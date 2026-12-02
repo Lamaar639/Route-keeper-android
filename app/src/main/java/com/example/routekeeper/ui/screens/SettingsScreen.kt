@@ -23,6 +23,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Info
@@ -52,6 +54,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.routekeeper.data.service.DevicePowerMonitor
 import com.example.routekeeper.ui.theme.AppThemes
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.util.rememberRouteHapticController
@@ -62,8 +65,14 @@ fun SettingsScreen(
     viewModel: RouteViewModel
 ) {
     val preferences by viewModel.preferences.collectAsState()
+    val isDeviceCharging by viewModel.isDeviceCharging.collectAsState()
+    val isBatterySaverActive by viewModel.isBatterySaverActive.collectAsState()
     val colors = RouteTheme.colors
     val haptics = rememberRouteHapticController()
+    val effectiveIntervalSeconds = DevicePowerMonitor.effectiveGpsIntervalSeconds(
+        userIntervalSeconds = preferences.gpsIntervalSeconds,
+        batterySaverActive = isBatterySaverActive
+    )
 
     LazyColumn(
         modifier = Modifier
@@ -407,6 +416,90 @@ fun SettingsScreen(
             }
         }
 
+        // Battery Saver Mode (reduces polling & map detail when not charging)
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("battery_saver_settings_card"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                border = BorderStroke(
+                    width = if (isBatterySaverActive) 1.5.dp else 1.dp,
+                    color = if (isBatterySaverActive) colors.deliveredAccent else colors.borderSubtle
+                )
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                imageVector = if (isDeviceCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatterySaver,
+                                contentDescription = null,
+                                tint = if (isBatterySaverActive) colors.deliveredAccent else colors.brandPrimary,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Battery Saver",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
+                                )
+                                Text(
+                                    text = when {
+                                        isBatterySaverActive -> "Active · On Battery"
+                                        preferences.batterySaverEnabled && isDeviceCharging -> "Standby · Charging Detected"
+                                        else -> "Off · Full Performance"
+                                    },
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        isBatterySaverActive -> colors.deliveredAccent
+                                        preferences.batterySaverEnabled && isDeviceCharging -> colors.warningAccent
+                                        else -> colors.textMuted
+                                    },
+                                    modifier = Modifier.testTag("battery_saver_status_label")
+                                )
+                            }
+                        }
+
+                        Switch(
+                            checked = preferences.batterySaverEnabled,
+                            onCheckedChange = { enabled ->
+                                viewModel.updatePreferences(preferences.copy(batterySaverEnabled = enabled))
+                            },
+                            modifier = Modifier.testTag("battery_saver_switch"),
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = colors.onBrandPrimary,
+                                checkedTrackColor = colors.brandPrimary
+                            )
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+                    val saverGpsInterval = DevicePowerMonitor.effectiveGpsIntervalSeconds(
+                        userIntervalSeconds = preferences.gpsIntervalSeconds,
+                        batterySaverActive = true
+                    )
+                    Text(
+                        text = "When unplugged, lowers GPS polling to every ${saverGpsInterval}s, throttles speed-limit checks to 15s (150m cache), and switches the map to Low Detail mode to extend battery during long shifts.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp
+                    )
+                }
+            }
+        }
+
         // GPS Logging Frequency (1s to 5s)
         item {
             Card(
@@ -440,7 +533,11 @@ fun SettingsScreen(
                                 .padding(horizontal = 8.dp, vertical = 2.dp)
                         ) {
                             Text(
-                                text = "Every ${preferences.gpsIntervalSeconds}s",
+                                text = if (isBatterySaverActive) {
+                                    "Every ${effectiveIntervalSeconds}s (Saver)"
+                                } else {
+                                    "Every ${preferences.gpsIntervalSeconds}s"
+                                },
                                 fontWeight = FontWeight.Bold,
                                 color = colors.onAccentContainer,
                                 fontSize = 12.sp
@@ -450,7 +547,11 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Choose how often GPS coordinates and vehicle speed are obtained and logged while navigating (1 to 5 seconds).",
+                        text = if (isBatterySaverActive) {
+                            "Base preference is ${preferences.gpsIntervalSeconds}s; throttled to ${effectiveIntervalSeconds}s while on battery with Battery Saver enabled."
+                        } else {
+                            "Choose how often GPS coordinates and vehicle speed are obtained and logged while navigating (1 to 5 seconds)."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textMuted,
                         fontSize = 12.sp

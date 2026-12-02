@@ -2,6 +2,11 @@ package com.example.routekeeper.ui.components
 
 import android.graphics.Bitmap
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -110,6 +115,7 @@ import com.example.routekeeper.data.model.TrafficRouteSegment
 import com.example.routekeeper.data.service.OsmTileLoader
 import com.example.routekeeper.data.service.RoutingService
 import com.example.routekeeper.ui.theme.RouteTheme
+import com.example.routekeeper.ui.viewmodel.MapsTrafficUiState
 import kotlinx.coroutines.launch
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -153,11 +159,14 @@ fun InteractiveRouteMapCard(
     activeNavigatingStopId: String?,
     selectedStopId: String?,
     focusRequestToken: Int,
+    lowDetailMap: Boolean = false,
+    mapsTrafficState: MapsTrafficUiState = MapsTrafficUiState.Idle,
     onSelectStop: (DeliveryStop?) -> Unit,
     onOpenStopDetail: (DeliveryStop) -> Unit,
     onNavigateStop: (DeliveryStop) -> Unit,
     onToggleDelivered: (DeliveryStop) -> Unit,
-    onRetryRoadRoute: () -> Unit = {}
+    onRetryRoadRoute: () -> Unit = {},
+    onRefreshMapsTraffic: () -> Unit = {}
 ) {
     var isFullscreen by remember { mutableStateOf(false) }
     var showTurnByTurnSteps by remember(routeId) { mutableStateOf(false) }
@@ -296,6 +305,7 @@ fun InteractiveRouteMapCard(
                 centerCoord = centerCoord,
                 zoomLevel = zoomLevel,
                 isFullscreen = false,
+                lowDetailMap = lowDetailMap,
                 onUpdateCamera = { newCenter, newZoom ->
                     hasUserMovedCamera = true
                     centerCoord = newCenter
@@ -327,7 +337,9 @@ fun InteractiveRouteMapCard(
             trafficSummary = trafficSummary,
             isFetchingRoadRoute = isFetchingRoadRoute,
             trafficSegments = trafficSegments,
-            onRetryRoadRoute = onRetryRoadRoute
+            mapsTrafficState = mapsTrafficState,
+            onRetryRoadRoute = onRetryRoadRoute,
+            onRefreshMapsTraffic = onRefreshMapsTraffic
         )
 
         // Expandable Estimated Turn-by-Turn Navigation & Segment Traffic Details
@@ -381,6 +393,7 @@ fun InteractiveRouteMapCard(
                         centerCoord = centerCoord,
                         zoomLevel = zoomLevel,
                         isFullscreen = true,
+                        lowDetailMap = lowDetailMap,
                         onUpdateCamera = { newCenter, newZoom ->
                             hasUserMovedCamera = true
                             centerCoord = newCenter
@@ -438,7 +451,9 @@ private fun TrafficLegendSummaryCard(
     trafficSummary: String?,
     isFetchingRoadRoute: Boolean,
     trafficSegments: List<TrafficRouteSegment>,
-    onRetryRoadRoute: () -> Unit
+    mapsTrafficState: MapsTrafficUiState = MapsTrafficUiState.Idle,
+    onRetryRoadRoute: () -> Unit,
+    onRefreshMapsTraffic: () -> Unit = {}
 ) {
     val colors = RouteTheme.colors
     Card(
@@ -538,6 +553,76 @@ private fun TrafficLegendSummaryCard(
                         )
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Retry", fontSize = 11.sp, color = colors.brandPrimary, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            // Live Google Maps Traffic / Roadworks Status Strip inside Map Legend
+            if (mapsTrafficState !is MapsTrafficUiState.Idle) {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("map_legend_google_maps_status"),
+                    shape = RoundedCornerShape(8.dp),
+                    color = when (mapsTrafficState) {
+                        is MapsTrafficUiState.Error -> colors.dangerBg
+                        is MapsTrafficUiState.Loading -> colors.accentContainer.copy(alpha = 0.6f)
+                        is MapsTrafficUiState.Success -> {
+                            if (mapsTrafficState.report.estimatedDelayMinutes > 0) colors.warningBg
+                            else colors.deliveredBg
+                        }
+                        MapsTrafficUiState.Idle -> colors.cardSurfaceVariant
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val statusText = when (mapsTrafficState) {
+                            is MapsTrafficUiState.Loading -> "Checking Google Maps live traffic & roadworks..."
+                            is MapsTrafficUiState.Error -> "Google Maps check error: ${mapsTrafficState.message}"
+                            is MapsTrafficUiState.Success -> {
+                                val r = mapsTrafficState.report
+                                val delayStr = if (r.estimatedDelayMinutes > 0) "+${r.estimatedDelayMinutes}m delay" else "Clear"
+                                val rwTag = if (!r.roadworksSummary.equals("None reported", ignoreCase = true)) {
+                                    " · Roadworks"
+                                } else ""
+                                "Google Maps Live: $delayStr$rwTag (Updated ${r.updatedAtLabel})"
+                            }
+                            MapsTrafficUiState.Idle -> ""
+                        }
+                        Text(
+                            text = statusText,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = when (mapsTrafficState) {
+                                is MapsTrafficUiState.Error -> colors.dangerText
+                                is MapsTrafficUiState.Success -> if (mapsTrafficState.report.estimatedDelayMinutes > 0) colors.warningText else colors.deliveredAccent
+                                else -> colors.onAccentContainer
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (mapsTrafficState !is MapsTrafficUiState.Loading) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onRefreshMapsTraffic() }
+                                    .padding(horizontal = 8.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "Refresh",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.brandPrimary
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -786,7 +871,237 @@ private fun TurnByTurnNavigationCard(
 }
 
 @Composable
-private fun InteractiveMapViewport(
+fun StopLocationMapCard(
+    stop: DeliveryStop,
+    allStops: List<DeliveryStop>,
+    plannedPath: List<Coordinate> = emptyList(),
+    trafficSegments: List<TrafficRouteSegment> = emptyList(),
+    routingMode: RoutingMode = RoutingMode.NOT_PLANNED,
+    lowDetailMap: Boolean = false,
+    onRetryLocate: () -> Unit,
+    onNavigateStop: () -> Unit
+) {
+    val colors = RouteTheme.colors
+    var isFullscreen by remember { mutableStateOf(false) }
+
+    val hasPin = stop.latitude != null && stop.longitude != null
+    val focusCoord = remember(stop.id, stop.latitude, stop.longitude, allStops) {
+        if (hasPin) {
+            Coordinate(stop.latitude!!, stop.longitude!!)
+        } else {
+            allStops.firstOrNull { it.latitude != null && it.longitude != null }
+                ?.let { Coordinate(it.latitude!!, it.longitude!!) }
+                ?: Coordinate(51.5074, -0.1278)
+        }
+    }
+
+    var centerCoord by remember(stop.id, stop.latitude, stop.longitude) {
+        mutableStateOf(focusCoord)
+    }
+    var zoomLevel by remember(stop.id) {
+        mutableFloatStateOf(if (hasPin) 15.8f else 12.8f)
+    }
+    var viewportSize by remember { mutableStateOf(IntSize(800, 480)) }
+
+    val allRouteCoords = remember(allStops, plannedPath) {
+        buildList {
+            allStops.forEach { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+            plannedPath.forEach { add(it) }
+        }
+    }
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("stop_detail_location_map_card"),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.dp, colors.borderSubtle)
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(236.dp)
+            ) {
+                InteractiveMapViewport(
+                    stops = allStops.ifEmpty { listOf(stop) },
+                    plannedPath = plannedPath,
+                    trafficSegments = trafficSegments,
+                    routingMode = routingMode,
+                    isFetchingRoadRoute = false,
+                    actualTrack = emptyList(),
+                    activeNavigatingStopId = null,
+                    selectedStopId = stop.id,
+                    centerCoord = centerCoord,
+                    zoomLevel = zoomLevel,
+                    isFullscreen = false,
+                    lowDetailMap = lowDetailMap,
+                    showBottomRoutingStatus = false,
+                    onUpdateCamera = { newCenter, newZoom ->
+                        centerCoord = newCenter
+                        zoomLevel = newZoom
+                    },
+                    onFitAll = {
+                        if (hasPin) {
+                            centerCoord = Coordinate(stop.latitude!!, stop.longitude!!)
+                            zoomLevel = 16.2f
+                        } else if (allRouteCoords.isNotEmpty()) {
+                            val (fitCenter, fitZoom) = OsmTileLoader.computeFitCamera(
+                                coords = allRouteCoords,
+                                viewportWidthPx = viewportSize.width.toFloat(),
+                                viewportHeightPx = viewportSize.height.toFloat()
+                            )
+                            centerCoord = fitCenter
+                            zoomLevel = fitZoom
+                        }
+                    },
+                    onToggleFullscreen = { isFullscreen = true },
+                    onSelectStop = {},
+                    onRetryRoadRoute = {},
+                    onSizeChanged = { viewportSize = it }
+                )
+
+                if (!hasPin) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(colors.canvasBg.copy(alpha = 0.78f))
+                            .padding(16.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = "Location Pending",
+                                tint = colors.dangerAccent,
+                                modifier = Modifier.size(28.dp)
+                            )
+                            Text(
+                                text = "Address not pinned on map yet",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            OutlinedButton(
+                                onClick = onRetryLocate,
+                                shape = RoundedCornerShape(10.dp),
+                                border = BorderStroke(1.dp, colors.brandPrimary),
+                                modifier = Modifier
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("stop_detail_retry_locate_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = null,
+                                    tint = colors.brandPrimary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Locate Pin on Map", color = colors.brandPrimary, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Compact location coordinates & focus footer
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(colors.cardSurface)
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.LocationOn,
+                        contentDescription = null,
+                        tint = if (hasPin) colors.brandPrimary else colors.dangerAccent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (hasPin) {
+                            "${"%.5f".format(stop.latitude)}, ${"%.5f".format(stop.longitude)} · ${stop.geocodedBy ?: "Pin Verified"}"
+                        } else {
+                            "Pin missing — tap Locate or edit address below"
+                        },
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.textMuted,
+                        maxLines = 1
+                    )
+                }
+
+                if (hasPin) {
+                    Text(
+                        text = "Open Nav",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.brandPrimary,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onNavigateStop() }
+                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (isFullscreen) {
+        Dialog(
+            onDismissRequest = { isFullscreen = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier.fillMaxSize(),
+                color = colors.canvasBg
+            ) {
+                InteractiveMapViewport(
+                    stops = allStops.ifEmpty { listOf(stop) },
+                    plannedPath = plannedPath,
+                    trafficSegments = trafficSegments,
+                    routingMode = routingMode,
+                    isFetchingRoadRoute = false,
+                    actualTrack = emptyList(),
+                    activeNavigatingStopId = null,
+                    selectedStopId = stop.id,
+                    centerCoord = centerCoord,
+                    zoomLevel = zoomLevel,
+                    isFullscreen = true,
+                    lowDetailMap = lowDetailMap,
+                    showBottomRoutingStatus = false,
+                    onUpdateCamera = { newCenter, newZoom ->
+                        centerCoord = newCenter
+                        zoomLevel = newZoom
+                    },
+                    onFitAll = {
+                        if (hasPin) {
+                            centerCoord = Coordinate(stop.latitude!!, stop.longitude!!)
+                            zoomLevel = 16.4f
+                        }
+                    },
+                    onToggleFullscreen = { isFullscreen = false },
+                    onSelectStop = {},
+                    onRetryRoadRoute = {},
+                    onSizeChanged = {}
+                )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun InteractiveMapViewport(
     stops: List<DeliveryStop>,
     plannedPath: List<Coordinate>,
     trafficSegments: List<TrafficRouteSegment>,
@@ -798,6 +1113,9 @@ private fun InteractiveMapViewport(
     centerCoord: Coordinate,
     zoomLevel: Float,
     isFullscreen: Boolean,
+    lowDetailMap: Boolean = false,
+    pulsingStopId: String? = null,
+    showBottomRoutingStatus: Boolean = true,
     onUpdateCamera: (Coordinate, Float) -> Unit,
     onFitAll: () -> Unit,
     onToggleFullscreen: () -> Unit,
@@ -816,8 +1134,27 @@ private fun InteractiveMapViewport(
     val tileFetchScope = rememberCoroutineScope()
     var tileDrawRevision by remember { mutableIntStateOf(0) }
 
+    val pulseAlpha = if (pulsingStopId != null) {
+        val transition = rememberInfiniteTransition(label = "pin_pulse")
+        transition.animateFloat(
+            initialValue = 0.25f,
+            targetValue = 0.85f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 750),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "pin_pulse_alpha"
+        ).value
+    } else {
+        0f
+    }
+
     val clampedZoom = zoomLevel.coerceIn(10f, 18f)
-    val tileZoom = clampedZoom.roundToInt().coerceIn(10, 18)
+    val tileZoom = if (lowDetailMap) {
+        (clampedZoom.roundToInt() - 1).coerceIn(10, 16)
+    } else {
+        clampedZoom.roundToInt().coerceIn(10, 18)
+    }
 
     val latestCenter by rememberUpdatedState(centerCoord)
     val latestZoom by rememberUpdatedState(clampedZoom)
@@ -826,7 +1163,7 @@ private fun InteractiveMapViewport(
     val latestOnSelectStop by rememberUpdatedState(onSelectStop)
 
     // Determine visible OpenStreetMap tile grid around centerCoord at clampedZoom
-    val visibleTiles = remember(centerCoord, clampedZoom, boxSize) {
+    val visibleTiles = remember(centerCoord, clampedZoom, boxSize, lowDetailMap) {
         if (boxSize.width <= 0 || boxSize.height <= 0) {
             emptyList()
         } else {
@@ -851,18 +1188,18 @@ private fun InteractiveMapViewport(
                         add(Triple(tileZoom, tx, ty))
                     }
                 }
-            }.take(36)
+            }.take(if (lowDetailMap) 16 else 36)
         }
     }
 
     // Fetch missing street tiles asynchronously without cancelling active downloads during pans
-    LaunchedEffect(visibleTiles) {
+    LaunchedEffect(visibleTiles, lowDetailMap) {
         visibleTiles.forEach { (tz, tx, ty) ->
             val maxTile = 1 shl tz
             val wrappedX = ((tx % maxTile) + maxTile) % maxTile
-            val key = "$tz/$wrappedX/$ty"
+            val key = if (lowDetailMap) "$tz/$wrappedX/$ty/low" else "$tz/$wrappedX/$ty"
             if (!loadedTiles.containsKey(key) && inFlightTileKeys.add(key)) {
-                val mem = OsmTileLoader.getMemoryTile(tz, wrappedX, ty)
+                val mem = OsmTileLoader.getMemoryTile(tz, wrappedX, ty, lowDetail = lowDetailMap)
                 if (mem != null) {
                     loadedTiles[key] = mem
                     inFlightTileKeys.remove(key)
@@ -870,7 +1207,7 @@ private fun InteractiveMapViewport(
                 } else {
                     tileFetchScope.launch {
                         try {
-                            val fetched = OsmTileLoader.loadTile(context, tz, wrappedX, ty)
+                            val fetched = OsmTileLoader.loadTile(context, tz, wrappedX, ty, lowDetail = lowDetailMap)
                             if (fetched != null) {
                                 loadedTiles[key] = fetched
                                 tileDrawRevision++
@@ -1014,18 +1351,20 @@ private fun InteractiveMapViewport(
                 )
             }
 
-            // 1. Subtle coordinate grid fallback underneath tiles
+            // 1. Subtle coordinate grid fallback underneath tiles (skipped in Low Detail Battery Saver mode)
             drawRect(color = colors.canvasBg)
-            val gridStep = 56.dp.toPx()
-            var gx = 0f
-            while (gx < w) {
-                drawLine(colors.borderSubtle.copy(alpha = 0.55f), Offset(gx, 0f), Offset(gx, h), strokeWidth = 1f)
-                gx += gridStep
-            }
-            var gy = 0f
-            while (gy < h) {
-                drawLine(colors.borderSubtle.copy(alpha = 0.55f), Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
-                gy += gridStep
+            if (!lowDetailMap) {
+                val gridStep = 56.dp.toPx()
+                var gx = 0f
+                while (gx < w) {
+                    drawLine(colors.borderSubtle.copy(alpha = 0.55f), Offset(gx, 0f), Offset(gx, h), strokeWidth = 1f)
+                    gx += gridStep
+                }
+                var gy = 0f
+                while (gy < h) {
+                    drawLine(colors.borderSubtle.copy(alpha = 0.55f), Offset(0f, gy), Offset(w, gy), strokeWidth = 1f)
+                    gy += gridStep
+                }
             }
 
             // 2. Render Real OpenStreetMap Street Tiles
@@ -1035,7 +1374,8 @@ private fun InteractiveMapViewport(
 
             visibleTiles.forEach { (tz, tx, ty) ->
                 val wrappedX = ((tx % maxTile) + maxTile) % maxTile
-                val bmp = loadedTiles["$tz/$wrappedX/$ty"] ?: return@forEach
+                val tileKey = if (lowDetailMap) "$tz/$wrappedX/$ty/low" else "$tz/$wrappedX/$ty"
+                val bmp = loadedTiles[tileKey] ?: return@forEach
                 val tileLeft = ((tx * renderedTileSize) - centerWX + w / 2.0).roundToInt()
                 val tileTop = ((ty * renderedTileSize) - centerWY + h / 2.0).roundToInt()
                 val tileRight = (((tx + 1) * renderedTileSize) - centerWX + w / 2.0).roundToInt()
@@ -1097,29 +1437,31 @@ private fun InteractiveMapViewport(
             }
 
             if (trafficSegments.isNotEmpty()) {
-                // First pass: crisp white road casing beneath all traffic segments
-                val fullCasing = Path()
-                trafficSegments.forEachIndexed { idx, seg ->
-                    val s = toScreen(seg.startLat, seg.startLon)
-                    val e = toScreen(seg.endLat, seg.endLon)
-                    if (idx == 0) {
-                        fullCasing.moveTo(s.x, s.y)
-                        fullCasing.lineTo(e.x, e.y)
-                    } else {
-                        val prevEnd = trafficSegments[idx - 1]
-                        if (kotlin.math.abs(prevEnd.endLat - seg.startLat) > 1e-6 ||
-                            kotlin.math.abs(prevEnd.endLon - seg.startLon) > 1e-6
-                        ) {
+                // First pass: crisp white road casing beneath all traffic segments (skipped in Low Detail mode)
+                if (!lowDetailMap) {
+                    val fullCasing = Path()
+                    trafficSegments.forEachIndexed { idx, seg ->
+                        val s = toScreen(seg.startLat, seg.startLon)
+                        val e = toScreen(seg.endLat, seg.endLon)
+                        if (idx == 0) {
                             fullCasing.moveTo(s.x, s.y)
+                            fullCasing.lineTo(e.x, e.y)
+                        } else {
+                            val prevEnd = trafficSegments[idx - 1]
+                            if (kotlin.math.abs(prevEnd.endLat - seg.startLat) > 1e-6 ||
+                                kotlin.math.abs(prevEnd.endLon - seg.startLon) > 1e-6
+                            ) {
+                                fullCasing.moveTo(s.x, s.y)
+                            }
+                            fullCasing.lineTo(e.x, e.y)
                         }
-                        fullCasing.lineTo(e.x, e.y)
                     }
+                    drawPath(
+                        path = fullCasing,
+                        color = Color.White.copy(alpha = 0.92f),
+                        style = Stroke(width = casingWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
                 }
-                drawPath(
-                    path = fullCasing,
-                    color = Color.White.copy(alpha = 0.92f),
-                    style = Stroke(width = casingWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
 
                 // Second pass: group contiguous same-traffic segments into smooth paths
                 var activeLevel = trafficSegments.first().trafficLevel
@@ -1138,7 +1480,7 @@ private fun InteractiveMapViewport(
                             drawPath(
                                 path = activePath,
                                 color = trafficLevelColor(activeLevel),
-                                style = Stroke(width = roadLineWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                                style = Stroke(width = if (lowDetailMap) 3.8.dp.toPx() else roadLineWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
                             )
                         }
                         activeLevel = seg.trafficLevel
@@ -1154,17 +1496,19 @@ private fun InteractiveMapViewport(
                 drawPath(
                     path = activePath,
                     color = trafficLevelColor(activeLevel),
-                    style = Stroke(width = roadLineWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    style = Stroke(width = if (lowDetailMap) 3.8.dp.toPx() else roadLineWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
 
                 // Third pass: navigation chevrons spaced evenly in screen coordinates
-                trafficSegments.forEach { seg ->
-                    val s = toScreen(seg.startLat, seg.startLon)
-                    val e = toScreen(seg.endLat, seg.endLon)
-                    distSinceArrow += hypot(e.x - s.x, e.y - s.y)
-                    if (distSinceArrow >= arrowSpacingPx) {
-                        drawDirectionChevron(s, e)
-                        distSinceArrow = 0f
+                if (!lowDetailMap) {
+                    trafficSegments.forEach { seg ->
+                        val s = toScreen(seg.startLat, seg.startLon)
+                        val e = toScreen(seg.endLat, seg.endLon)
+                        distSinceArrow += hypot(e.x - s.x, e.y - s.y)
+                        if (distSinceArrow >= arrowSpacingPx) {
+                            drawDirectionChevron(s, e)
+                            distSinceArrow = 0f
+                        }
                     }
                 }
             } else if (plannedPath.size >= 2) {
@@ -1174,27 +1518,31 @@ private fun InteractiveMapViewport(
                         if (i == 0) moveTo(pt.x, pt.y) else lineTo(pt.x, pt.y)
                     }
                 }
-                drawPath(
-                    path = roadPath,
-                    color = Color.White.copy(alpha = 0.92f),
-                    style = Stroke(width = casingWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
+                if (!lowDetailMap) {
+                    drawPath(
+                        path = roadPath,
+                        color = Color.White.copy(alpha = 0.92f),
+                        style = Stroke(width = casingWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
                 drawPath(
                     path = roadPath,
                     color = if (routingMode == RoutingMode.ROAD_NETWORK) colors.navAccent else colors.navAccent.copy(alpha = 0.78f),
                     style = Stroke(
-                        width = roadLineWidth,
+                        width = if (lowDetailMap) 3.8.dp.toPx() else roadLineWidth,
                         cap = StrokeCap.Round,
                         join = StrokeJoin.Round,
                         pathEffect = if (routingMode == RoutingMode.ROAD_NETWORK) null else PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
                     )
                 )
-                var distSinceArrow = 0f
-                for (i in 0 until roadPts.size - 1) {
-                    distSinceArrow += hypot(roadPts[i + 1].x - roadPts[i].x, roadPts[i + 1].y - roadPts[i].y)
-                    if (distSinceArrow >= arrowSpacingPx) {
-                        drawDirectionChevron(roadPts[i], roadPts[i + 1])
-                        distSinceArrow = 0f
+                if (!lowDetailMap) {
+                    var distSinceArrow = 0f
+                    for (i in 0 until roadPts.size - 1) {
+                        distSinceArrow += hypot(roadPts[i + 1].x - roadPts[i].x, roadPts[i + 1].y - roadPts[i].y)
+                        if (distSinceArrow >= arrowSpacingPx) {
+                            drawDirectionChevron(roadPts[i], roadPts[i + 1])
+                            distSinceArrow = 0f
+                        }
                     }
                 }
             } else if (stopScreenPts.size >= 2) {
@@ -1256,12 +1604,21 @@ private fun InteractiveMapViewport(
             stopScreenPts.forEach { (origIdx, stop, pt) ->
                 val isSelected = stop.id == selectedStopId
                 val isNav = stop.id == activeNavigatingStopId
+                val isPulsing = stop.id == pulsingStopId
                 val isCompletedPin = stop.delivered && !isNav
 
                 val outerR = when {
-                    isSelected -> 18.dp.toPx()
+                    isSelected || isPulsing -> 18.dp.toPx()
                     isCompletedPin -> 12.5.dp.toPx()
                     else -> 14.5.dp.toPx()
+                }
+
+                if (isPulsing) {
+                    drawCircle(
+                        color = colors.accent.copy(alpha = pulseAlpha * 0.45f),
+                        radius = 28.dp.toPx(),
+                        center = pt
+                    )
                 }
 
                 if (isSelected) {
@@ -1339,8 +1696,8 @@ private fun InteractiveMapViewport(
                     )
                 }
 
-                // Show street callout pill when zoomed in closely or selected
-                if (isSelected || clampedZoom >= 14.2f) {
+                // Show street callout pill when zoomed in closely or selected (in Low Detail mode, only for selected/pulsing stop)
+                if (isSelected || isPulsing || (!lowDetailMap && clampedZoom >= 14.2f)) {
                     val baseName = if (isCompletedPin) "✓ ${stop.name.take(14)}" else stop.name.take(16)
                     val label = if (isSelected && stop.timeWindow != null) {
                         "$baseName · ${stop.timeWindow.startTime}-${stop.timeWindow.endTime}"
@@ -1383,7 +1740,7 @@ private fun InteractiveMapViewport(
             }
         }
 
-        // Top-left Status Badge (Zoom + Interaction hint)
+        // Top-left Status Badge (Zoom + Interaction hint + Low Detail badge)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1392,9 +1749,14 @@ private fun InteractiveMapViewport(
                 .background(colors.cardSurface.copy(alpha = 0.92f))
                 .border(1.dp, colors.borderSubtle, RoundedCornerShape(8.dp))
                 .padding(horizontal = 8.dp, vertical = 5.dp)
+                .testTag("map_zoom_status_badge")
         ) {
             Text(
-                text = "Z${clampedZoom.roundToInt()} · Drag & Pinch · Tap Pin",
+                text = if (lowDetailMap) {
+                    "Z${clampedZoom.roundToInt()} · Low Detail (Battery Saver)"
+                } else {
+                    "Z${clampedZoom.roundToInt()} · Drag & Pinch · Tap Pin"
+                },
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 color = colors.brandPrimary
@@ -1402,7 +1764,7 @@ private fun InteractiveMapViewport(
         }
 
         // Bottom-left Road Routing / Traffic Status Pill
-        if (isFetchingRoadRoute) {
+        if (showBottomRoutingStatus && isFetchingRoadRoute) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -1427,7 +1789,7 @@ private fun InteractiveMapViewport(
                     color = colors.brandPrimary
                 )
             }
-        } else if (routingMode == RoutingMode.APPROXIMATE) {
+        } else if (showBottomRoutingStatus && routingMode == RoutingMode.APPROXIMATE) {
             Row(
                 modifier = Modifier
                     .align(Alignment.BottomStart)

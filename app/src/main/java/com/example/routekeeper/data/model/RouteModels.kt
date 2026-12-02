@@ -80,6 +80,27 @@ data class TrafficRouteSegment(
 )
 
 @Serializable
+data class GoogleMapsGroundedPlace(
+    val title: String,
+    val uri: String? = null,
+    val placeId: String? = null
+)
+
+@Serializable
+data class GoogleMapsTrafficReport(
+    val overallLevel: TrafficLevel = TrafficLevel.MODERATE,
+    val estimatedDelayMinutes: Int = 0,
+    val trafficSummary: String = "",
+    val roadworksSummary: String = "None reported",
+    val eventsIncidentsSummary: String = "None reported",
+    val delayAdvice: String = "",
+    val affectedRoads: List<String> = emptyList(),
+    val groundedPlaces: List<GoogleMapsGroundedPlace> = emptyList(),
+    val updatedAtLabel: String = "",
+    val routeModeLabel: String = ""
+)
+
+@Serializable
 data class DeliveryTimeWindow(
     val startTime: String, // e.g. "09:00"
     val endTime: String,   // e.g. "10:00" or "13:00"
@@ -150,9 +171,11 @@ data class RouteDraft(
     val routeSteps: List<RouteStep> = emptyList(),
     val trafficSegments: List<TrafficRouteSegment> = emptyList(),
     val trafficSummary: String? = null,
+    val mapsTrafficReport: GoogleMapsTrafficReport? = null,
     val routingMode: RoutingMode = RoutingMode.NOT_PLANNED,
     val distanceMeters: Double = 0.0,
     val durationSeconds: Double = 0.0,
+    val baseDurationSeconds: Double = 0.0,
     val departureStartTime: String = "09:00",
     val wasDepartureAutoExtracted: Boolean = false,
     val defaultDwellMinutes: Double = 6.5,
@@ -182,6 +205,7 @@ data class SavedRoute(
     val routeSteps: List<RouteStep> = emptyList(),
     val trafficSegments: List<TrafficRouteSegment> = emptyList(),
     val trafficSummary: String? = null,
+    val mapsTrafficReport: GoogleMapsTrafficReport? = null,
     val routingMode: RoutingMode = RoutingMode.NOT_PLANNED,
     val distanceMeters: Double = 0.0,
     val durationSeconds: Double = 0.0,
@@ -215,6 +239,7 @@ data class MapPreferences(
     val audioAlertsEnabled: Boolean = true,
     val gpsIntervalSeconds: Int = 5, // 1..5 seconds
     val useKmh: Boolean = false,
+    val batterySaverEnabled: Boolean = false,
     val appTheme: AppThemeId = AppThemeId.FOREST_PINE
 )
 

@@ -1,8 +1,8 @@
 package com.example.routekeeper.data.service
 
+import android.content.Context
 import com.example.routekeeper.data.model.Coordinate
 import com.example.routekeeper.data.model.DeliveryStop
-import com.example.routekeeper.data.model.GeocodeStatus
 import com.example.routekeeper.data.model.GpsBreadcrumb
 import com.example.routekeeper.data.model.QuietWaitStop
 import com.example.routekeeper.data.model.RouteStep
@@ -42,17 +42,6 @@ object RoutingService {
         .connectTimeout(5, TimeUnit.SECONDS)
         .readTimeout(5, TimeUnit.SECONDS)
         .build()
-
-    // Built-in landmark coordinate fallbacks for rapid instant geocoding and offline reliability
-    private val KNOWN_COORDINATES = mapOf(
-        "10 downing street" to Coordinate(51.503364, -0.127625),
-        "221b baker street" to Coordinate(51.523767, -0.158556),
-        "russell square" to Coordinate(51.521740, -0.125740),
-        "covent garden" to Coordinate(51.511746, -0.123997),
-        "trafalgar square" to Coordinate(51.508039, -0.128069),
-        "borough market" to Coordinate(51.505500, -0.090800),
-        "london" to Coordinate(51.5074, -0.1278)
-    )
 
     fun haversineDistanceMeters(c1: Coordinate, c2: Coordinate): Double {
         val r = 6371000.0 // Earth radius in meters
@@ -95,69 +84,30 @@ object RoutingService {
         return "$hours hr${if (hours == 1) "" else "s"}${if (remainingMins > 0) " $remainingMins min" else ""}"
     }
 
-    suspend fun geocodeStop(stop: DeliveryStop): DeliveryStop = withContext(Dispatchers.IO) {
-        val cleanAddr = stop.address.trim().lowercase()
+    suspend fun geocodeStop(
+        stop: DeliveryStop,
+        context: Context? = null
+    ): DeliveryStop = GeocodingService.geocodeStop(stop = stop, context = context)
 
-        // 1. Check known coordinates
-        for ((key, coord) in KNOWN_COORDINATES) {
-            if (cleanAddr.contains(key)) {
-                return@withContext stop.copy(
-                    latitude = coord.latitude,
-                    longitude = coord.longitude,
-                    geocodeStatus = GeocodeStatus.LOCATED,
-                    geocodedBy = "RouteKeeper Verified Fast Cache"
-                )
-            }
-        }
+    suspend fun geocodeStopsWithConsensus(
+        stops: List<DeliveryStop>,
+        context: Context? = null,
+        onProgress: (String) -> Unit = {}
+    ): List<DeliveryStop> = GeocodingService.geocodeStopsWithConsensus(
+        stops = stops,
+        context = context,
+        onProgress = onProgress
+    )
 
-        // 2. Query OSM Nominatim
-        try {
-            val encoded = URLEncoder.encode(stop.address, "UTF-8")
-            val url = "https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q=$encoded"
-            val request = Request.Builder()
-                .url(url)
-                .header("User-Agent", "RouteKeeper-Android/1.0")
-                .header("Accept", "application/json")
-                .build()
-
-            httpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val body = response.body?.string()
-                    if (!body.isNullOrBlank()) {
-                        val arr = JSONArray(body)
-                        if (arr.length() > 0) {
-                            val item = arr.getJSONObject(0)
-                            val lat = item.optDouble("lat", Double.NaN)
-                            val lon = item.optDouble("lon", Double.NaN)
-                            if (!lat.isNaN() && !lon.isNaN()) {
-                                return@withContext stop.copy(
-                                    latitude = lat,
-                                    longitude = lon,
-                                    geocodeStatus = GeocodeStatus.LOCATED,
-                                    geocodedBy = "OpenStreetMap (Nominatim)"
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (_: Exception) {
-            // fallback
-        }
-
-        // 3. Fallback to plausible coordinates near default center if unlocated
-        val defaultCenter = Coordinate(51.5074, -0.1278)
-        val hashOffset = (stop.address.hashCode() % 50) / 1000.0
-        val fallbackLat = defaultCenter.latitude + hashOffset
-        val fallbackLon = defaultCenter.longitude + (hashOffset * 0.8)
-
-        return@withContext stop.copy(
-            latitude = fallbackLat,
-            longitude = fallbackLon,
-            geocodeStatus = GeocodeStatus.LOCATED,
-            geocodedBy = "Fast Approximate Geocoder"
-        )
-    }
+    suspend fun geocodeStopsStreaming(
+        stops: List<DeliveryStop>,
+        context: Context? = null,
+        onStopUpdated: suspend (index: Int, stop: DeliveryStop, statusMessage: String) -> Unit
+    ): List<DeliveryStop> = GeocodingService.geocodeStopsStreaming(
+        stops = stops,
+        context = context,
+        onStopUpdated = onStopUpdated
+    )
 
     private fun parseClockMinutes(clock: String): Int? {
         val parts = clock.trim().split(":")

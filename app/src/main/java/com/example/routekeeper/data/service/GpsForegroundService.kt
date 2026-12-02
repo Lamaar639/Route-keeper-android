@@ -49,6 +49,9 @@ object GpsTrackingCoordinator {
     var currentIntervalSeconds: Int = 5
 
     @Volatile
+    var isBatterySaverActive: Boolean = false
+
+    @Volatile
     var currentStopLabel: String = "Active Delivery"
 
     fun publishBreadcrumb(crumb: GpsBreadcrumb) {
@@ -95,15 +98,24 @@ class GpsForegroundService : Service() {
             }
             else -> {
                 val stopName = intent?.getStringExtra(EXTRA_STOP_NAME) ?: GpsTrackingCoordinator.currentStopLabel
-                val intervalSec = (intent?.getIntExtra(
+                val baseIntervalSec = (intent?.getIntExtra(
                     EXTRA_INTERVAL_SECONDS,
                     GpsTrackingCoordinator.currentIntervalSeconds
                 ) ?: GpsTrackingCoordinator.currentIntervalSeconds).coerceIn(1, 5)
+                val batterySaverActive = intent?.getBooleanExtra(
+                    EXTRA_BATTERY_SAVER,
+                    GpsTrackingCoordinator.isBatterySaverActive
+                ) ?: GpsTrackingCoordinator.isBatterySaverActive
+                val effectiveIntervalSec = DevicePowerMonitor.effectiveGpsIntervalSeconds(
+                    userIntervalSeconds = baseIntervalSec,
+                    batterySaverActive = batterySaverActive
+                )
 
                 GpsTrackingCoordinator.currentStopLabel = stopName
-                GpsTrackingCoordinator.currentIntervalSeconds = intervalSec
+                GpsTrackingCoordinator.currentIntervalSeconds = baseIntervalSec
+                GpsTrackingCoordinator.isBatterySaverActive = batterySaverActive
 
-                val notification = buildNotification(stopName, intervalSec)
+                val notification = buildNotification(stopName, effectiveIntervalSec, batterySaverActive)
                 val foregroundStarted = try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         startForeground(
@@ -127,7 +139,8 @@ class GpsForegroundService : Service() {
 
                 val started = gpsTracker?.startTracking(
                     scope = serviceScope,
-                    intervalSeconds = intervalSec,
+                    intervalSeconds = baseIntervalSec,
+                    batterySaverActive = batterySaverActive,
                     onBreadcrumb = { crumb ->
                         GpsTrackingCoordinator.publishBreadcrumb(crumb)
                     },
@@ -141,8 +154,13 @@ class GpsForegroundService : Service() {
 
                 GpsTrackingCoordinator.updateTrackingState(started)
                 if (started) {
+                    val modeTag = if (batterySaverActive) {
+                        "Battery Saver GPS (${effectiveIntervalSec}s)"
+                    } else {
+                        "Background GPS (${effectiveIntervalSec}s)"
+                    }
                     GpsTrackingCoordinator.updateStatus(
-                        "Background GPS active (${intervalSec}s) · OSM road speed · $stopName"
+                        "$modeTag · OSM road speed · $stopName"
                     )
                 } else {
                     stopTrackingAndService()
@@ -175,7 +193,7 @@ class GpsForegroundService : Service() {
         }
     }
 
-    private fun buildNotification(stopName: String, intervalSec: Int): Notification {
+    private fun buildNotification(stopName: String, effectiveIntervalSec: Int, batterySaverActive: Boolean): Notification {
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
@@ -186,9 +204,15 @@ class GpsForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val title = if (batterySaverActive) {
+            "RouteKeeper Battery Saver (${effectiveIntervalSec}s)"
+        } else {
+            "RouteKeeper GPS Recording (${effectiveIntervalSec}s)"
+        }
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
-            .setContentTitle("RouteKeeper GPS Recording (${intervalSec}s)")
+            .setContentTitle(title)
             .setContentText("Recording route & OSM speed limits to $stopName")
             .setOngoing(true)
             .setSilent(true)
@@ -213,16 +237,24 @@ class GpsForegroundService : Service() {
         private const val ACTION_STOP = "com.example.routekeeper.action.STOP_GPS"
         private const val EXTRA_STOP_NAME = "extra_stop_name"
         private const val EXTRA_INTERVAL_SECONDS = "extra_interval_seconds"
+        private const val EXTRA_BATTERY_SAVER = "extra_battery_saver"
 
-        fun start(context: Context, stopName: String, intervalSeconds: Int): Boolean {
+        fun start(
+            context: Context,
+            stopName: String,
+            intervalSeconds: Int,
+            batterySaverActive: Boolean = false
+        ): Boolean {
             val appCtx = context.applicationContext
             val safeInterval = intervalSeconds.coerceIn(1, 5)
             GpsTrackingCoordinator.currentStopLabel = stopName
             GpsTrackingCoordinator.currentIntervalSeconds = safeInterval
+            GpsTrackingCoordinator.isBatterySaverActive = batterySaverActive
             val intent = Intent(appCtx, GpsForegroundService::class.java).apply {
                 action = ACTION_START
                 putExtra(EXTRA_STOP_NAME, stopName)
                 putExtra(EXTRA_INTERVAL_SECONDS, safeInterval)
+                putExtra(EXTRA_BATTERY_SAVER, batterySaverActive)
             }
             return runCatching {
                 ContextCompat.startForegroundService(appCtx, intent)

@@ -2,8 +2,12 @@ package com.example.routekeeper.data.repository
 
 import com.example.routekeeper.data.model.AppThemeId
 import com.example.routekeeper.data.model.Coordinate
+import com.example.routekeeper.data.model.DeliveryStop
+import com.example.routekeeper.data.model.DeliveryTimeWindow
+import com.example.routekeeper.data.model.GeocodeStatus
 import com.example.routekeeper.data.model.GpsBreadcrumb
 import com.example.routekeeper.data.model.MapPreferences
+import com.example.routekeeper.data.model.RouteDraft
 import com.example.routekeeper.data.model.RouteStep
 import com.example.routekeeper.data.model.RoutingMode
 import com.example.routekeeper.data.model.TrafficLevel
@@ -11,22 +15,80 @@ import com.example.routekeeper.data.model.TrafficRouteSegment
 import com.example.routekeeper.data.service.RoadNavigationResult
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class RouteRepositoryTest {
 
-    @Test
-    fun `initial sample draft never auto-completes stops`() {
+    private fun createTestRepository(): RouteRepository {
         val repo = RouteRepository(context = null)
-        val draft = repo.activeDraft.value!!
-        assertTrue(draft.stops.isNotEmpty())
-        assertTrue(draft.stops.none { it.delivered })
+        val stops = listOf(
+            DeliveryStop(
+                id = "stop-1",
+                name = "Customer A",
+                phone = "+447700900001",
+                address = "10 Downing Street, London, SW1A 2AA",
+                dropNumber = "2",
+                sourceSequence = 2,
+                latitude = 51.503364,
+                longitude = -0.127625,
+                geocodeStatus = GeocodeStatus.LOCATED,
+                timeWindow = DeliveryTimeWindow("09:00", "10:00", 1, "09:00 – 10:00")
+            ),
+            DeliveryStop(
+                id = "stop-2",
+                name = "Customer B",
+                phone = "+447700900002",
+                address = "221B Baker Street, London, NW1 6XE",
+                dropNumber = "1",
+                sourceSequence = 1,
+                latitude = 51.523767,
+                longitude = -0.158556,
+                geocodeStatus = GeocodeStatus.LOCATED,
+                timeWindow = DeliveryTimeWindow("10:00", "11:00", 1, "10:00 – 11:00")
+            ),
+            DeliveryStop(
+                id = "stop-3",
+                name = "Customer C",
+                phone = "+447700900003",
+                address = "Russell Square, London, WC1B 5EH",
+                dropNumber = "3",
+                sourceSequence = 3,
+                latitude = 51.521740,
+                longitude = -0.125740,
+                geocodeStatus = GeocodeStatus.LOCATED,
+                timeWindow = DeliveryTimeWindow("11:00", "12:00", 1, "11:00 – 12:00")
+            )
+        )
+        repo.setDraft(
+            RouteDraft(
+                id = "test-draft-1",
+                name = "Test Manifest",
+                sourceName = "Unit Test PDF",
+                createdAt = "12 Oct 2026",
+                stops = stops,
+                baseFastestOrderIds = stops.map { it.id },
+                path = stops.map { Coordinate(it.latitude!!, it.longitude!!) },
+                routingMode = RoutingMode.ROAD_NETWORK,
+                distanceMeters = 5000.0,
+                durationSeconds = 900.0,
+                departureStartTime = "09:00"
+            )
+        )
+        return repo
+    }
+
+    @Test
+    fun `fresh repository starts with no template routes or active draft`() {
+        val repo = RouteRepository(context = null)
+        assertNull(repo.activeDraft.value)
+        assertTrue(repo.savedRoutes.value.isEmpty())
     }
 
     @Test
     fun `segmented navigation recording stops per delivery and combines all segments when last stop completes`() {
-        val repo = RouteRepository(context = null)
+        val repo = createTestRepository()
         val stops = repo.activeDraft.value!!.stops
 
         // Navigate stop 1
@@ -64,7 +126,7 @@ class RouteRepositoryTest {
 
     @Test
     fun `switching route mode preserves completed deliveries and preferences clamp gps interval`() {
-        val repo = RouteRepository(context = null)
+        val repo = createTestRepository()
         val firstId = repo.activeDraft.value!!.stops.first().id
         repo.markStopDelivered(firstId)
 
@@ -85,7 +147,7 @@ class RouteRepositoryTest {
 
     @Test
     fun `applyRoadNavigationResult updates active draft and ignores stale route modes`() {
-        val repo = RouteRepository(context = null)
+        val repo = createTestRepository()
         val draft = repo.activeDraft.value!!
         val initialMode = draft.selectedAlternativeId
 
@@ -119,7 +181,7 @@ class RouteRepositoryTest {
 
     @Test
     fun `switching app theme updates preferences without altering route stops or delivery state`() {
-        val repo = RouteRepository(context = null)
+        val repo = createTestRepository()
         assertEquals(AppThemeId.FOREST_PINE, repo.preferences.value.appTheme)
 
         val initialDraft = repo.activeDraft.value!!
@@ -141,5 +203,26 @@ class RouteRepositoryTest {
             assertEquals(routeModeBefore, currentDraft.selectedAlternativeId)
             assertEquals(departureBefore, currentDraft.departureStartTime)
         }
+    }
+
+    @Test
+    fun `completing all deliveries marks route fully completed and archives it to history once`() {
+        val repo = createTestRepository()
+        val draft = repo.activeDraft.value!!
+        val stops = draft.stops
+        assertTrue(stops.any { !it.delivered })
+
+        stops.forEach { stop ->
+            repo.markStopDelivered(stop.id)
+        }
+
+        val completedDraft = repo.activeDraft.value!!
+        assertTrue(completedDraft.stops.all { it.delivered })
+        assertTrue(completedDraft.stops.none { !it.delivered })
+
+        val archived = repo.savedRoutes.value.firstOrNull { it.id == "completed-${draft.id}" }
+        assertTrue(archived != null)
+        assertTrue(archived!!.stops.all { it.delivered })
+        assertEquals(1, repo.savedRoutes.value.count { it.id == "completed-${draft.id}" })
     }
 }

@@ -64,13 +64,18 @@ class GpsTrackerService(private val context: Context) {
     fun startTracking(
         scope: CoroutineScope,
         intervalSeconds: Int = 5,
+        batterySaverActive: Boolean = false,
         onBreadcrumb: (GpsBreadcrumb) -> Unit,
         onRoadLimitResolved: (RoadLimitUpdate) -> Unit = {},
         onStatusUpdate: (String) -> Unit
     ): Boolean {
-        val safeIntervalSec = intervalSeconds.coerceIn(1, 5)
+        val baseIntervalSec = intervalSeconds.coerceIn(1, 5)
+        val safeIntervalSec = DevicePowerMonitor.effectiveGpsIntervalSeconds(baseIntervalSec, batterySaverActive)
         val intervalMs = safeIntervalSec * 1000L
+        val minDistanceMeters = if (batterySaverActive) 15f else 0f
         val minEmitGapMs = (intervalMs - 200L).coerceAtLeast(750L)
+
+        OsmSpeedLimitService.isBatterySaverActive = batterySaverActive
 
         if (!hasLocationPermission()) {
             onStatusUpdate("Location permission required to record ${safeIntervalSec}s GPS & OSM speed telemetry.")
@@ -114,7 +119,7 @@ class GpsTrackerService(private val context: Context) {
                 manager.requestLocationUpdates(
                     LocationManager.GPS_PROVIDER,
                     intervalMs,
-                    0f,
+                    minDistanceMeters,
                     listener,
                     Looper.getMainLooper()
                 )
@@ -129,7 +134,7 @@ class GpsTrackerService(private val context: Context) {
                 manager.requestLocationUpdates(
                     LocationManager.NETWORK_PROVIDER,
                     intervalMs,
-                    0f,
+                    minDistanceMeters,
                     listener,
                     Looper.getMainLooper()
                 )
@@ -165,7 +170,8 @@ class GpsTrackerService(private val context: Context) {
         }
 
         if (anyProviderEnabled) {
-            onStatusUpdate("Recording live GPS & OSM speed limits every ${safeIntervalSec}s")
+            val modeTag = if (batterySaverActive) "Battery Saver (${safeIntervalSec}s)" else "every ${safeIntervalSec}s"
+            onStatusUpdate("Recording GPS & OSM speed limits · $modeTag")
         } else {
             onStatusUpdate("Waiting for GPS provider signal (${safeIntervalSec}s)...")
         }

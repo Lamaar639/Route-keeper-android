@@ -56,11 +56,14 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.routekeeper.data.model.DeliveryStop
+import com.example.routekeeper.data.service.configureAppCheck
 import com.example.routekeeper.ui.screens.ActiveRouteScreen
+import com.example.routekeeper.ui.screens.CameraRouteCaptureDialog
 import com.example.routekeeper.ui.screens.DriverProgressScreen
 import com.example.routekeeper.ui.screens.HistoryScreen
 import com.example.routekeeper.ui.screens.HomeScreen
 import com.example.routekeeper.ui.screens.ImportScreen
+import com.example.routekeeper.ui.screens.LiveImportScreen
 import com.example.routekeeper.ui.screens.PreRouteReviewScreen
 import com.example.routekeeper.ui.screens.SettingsScreen
 import com.example.routekeeper.ui.screens.StopDetailScreen
@@ -75,6 +78,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
     data object Home : Screen("home", "Home", Icons.Default.Home)
     data object ActiveRoute : Screen("route", "Route", Icons.Default.Navigation)
     data object Import : Screen("import", "Import", Icons.Default.UploadFile)
+    data object LiveImport : Screen("live_import", "Importing Route")
     data object History : Screen("history", "History", Icons.Default.History)
     data object Settings : Screen("settings", "Settings", Icons.Default.Settings)
     data object PreRouteReview : Screen("pre_route_review", "Review")
@@ -87,6 +91,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        configureAppCheck(this, intent)
         enableEdgeToEdge()
         incomingShareIntent.value = intent
         setContent {
@@ -140,6 +145,7 @@ fun RouteKeeperApp(
     var preRouteReturnScreen by remember { mutableStateOf<Screen>(Screen.Import) }
     var selectedStopDetail by remember { mutableStateOf<DeliveryStop?>(null) }
     val isVideoExportDialogOpen by viewModel.isVideoExportDialogOpen.collectAsState()
+    val isCameraCaptureDialogOpen by viewModel.isCameraCaptureDialogOpen.collectAsState()
     val preferences by viewModel.preferences.collectAsState()
     val incomingIntent = incomingShareIntentFlow?.collectAsState()?.value
     val isImportingPdf by viewModel.isImportingPdf.collectAsState()
@@ -158,9 +164,13 @@ fun RouteKeeperApp(
         }
     }
 
-    // Auto-navigate to Pre-Route Review (or Import on fallback) after PDF extraction completes
+    // Auto-navigate to Live Import (or Pre-Route Review / Import fallback) after PDF selection/share
     LaunchedEffect(pendingPdfNavigation) {
         when (pendingPdfNavigation) {
+            "live_import" -> {
+                currentScreen = Screen.LiveImport
+                viewModel.consumePendingPdfNavigation()
+            }
             "pre_route_review" -> {
                 preRouteReturnScreen = Screen.Import
                 currentScreen = Screen.PreRouteReview
@@ -200,6 +210,10 @@ fun RouteKeeperApp(
     // without forcing the user back through the pre-route options checklist
     BackHandler(enabled = currentScreen != Screen.Home) {
         when (currentScreen) {
+            Screen.LiveImport -> {
+                viewModel.cancelLiveImport()
+                currentScreen = Screen.Import
+            }
             Screen.StopDetail -> currentScreen = Screen.ActiveRoute
             Screen.DriverProgress -> currentScreen = driverProgressReturnScreen
             Screen.PreRouteReview -> currentScreen = preRouteReturnScreen
@@ -219,9 +233,18 @@ fun RouteKeeperApp(
             )
         }
 
+        // Multi-Photo Camera Route Scanner modal dialog
+        if (isCameraCaptureDialogOpen) {
+            CameraRouteCaptureDialog(
+                viewModel = viewModel,
+                onDismiss = { viewModel.closeCameraCaptureDialog() }
+            )
+        }
+
         val showBottomBar = currentScreen != Screen.StopDetail &&
             currentScreen != Screen.PreRouteReview &&
-            currentScreen != Screen.DriverProgress
+            currentScreen != Screen.DriverProgress &&
+            currentScreen != Screen.LiveImport
 
         Scaffold(
             modifier = Modifier.fillMaxSize(),
@@ -296,7 +319,8 @@ fun RouteKeeperApp(
                             scope.launch {
                                 snackbarHostState.showSnackbar("Route saved to delivery history!")
                             }
-                        }
+                        },
+                        onNavigateToImport = { currentScreen = Screen.Import }
                     )
                     Screen.DriverProgress -> DriverProgressScreen(
                         viewModel = viewModel,
@@ -305,6 +329,14 @@ fun RouteKeeperApp(
                     Screen.Import -> ImportScreen(
                         viewModel = viewModel,
                         onNavigateToPreRouteReview = {
+                            preRouteReturnScreen = Screen.Import
+                            currentScreen = Screen.PreRouteReview
+                        }
+                    )
+                    Screen.LiveImport -> LiveImportScreen(
+                        viewModel = viewModel,
+                        onCancel = { currentScreen = Screen.Import },
+                        onContinueToReview = {
                             preRouteReturnScreen = Screen.Import
                             currentScreen = Screen.PreRouteReview
                         }
@@ -346,7 +378,7 @@ fun RouteKeeperApp(
                 }
             }
 
-            if (isImportingPdf) {
+            if (isImportingPdf && currentScreen != Screen.LiveImport) {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()

@@ -49,23 +49,32 @@ object OsmSpeedLimitService {
     private var lastNetworkAttemptMs: Long = 0L
     private var activeLookup: InFlightLookup? = null
 
+    @Volatile
+    var isBatterySaverActive: Boolean = false
+
     private const val CACHE_RADIUS_METERS = 45.0
     private const val CACHE_TTL_MS = 20_000L
     private const val MIN_NETWORK_QUERY_GAP_MS = 3_500L
+
+    private const val SAVER_CACHE_RADIUS_METERS = 150.0
+    private const val SAVER_CACHE_TTL_MS = 60_000L
+    private const val SAVER_MIN_NETWORK_QUERY_GAP_MS = 15_000L
 
     /**
      * Synchronous fast cache lookup so 1s-5s GPS emissions are never delayed.
      */
     fun getCachedRoadLimit(latitude: Double, longitude: Double): OsmRoadSpeedLimit? {
         val now = System.currentTimeMillis()
+        val ttlMs = if (isBatterySaverActive) SAVER_CACHE_TTL_MS else CACHE_TTL_MS
+        val radiusM = if (isBatterySaverActive) SAVER_CACHE_RADIUS_METERS else CACHE_RADIUS_METERS
         synchronized(cacheLock) {
             val entry = lastCache ?: return null
-            if ((now - entry.fetchedAtMs) > CACHE_TTL_MS) return null
+            if ((now - entry.fetchedAtMs) > ttlMs) return null
             val dist = RoutingService.haversineDistanceMeters(
                 Coordinate(latitude, longitude),
                 Coordinate(entry.latitude, entry.longitude)
             )
-            return if (dist <= CACHE_RADIUS_METERS) entry.result else null
+            return if (dist <= radiusM) entry.result else null
         }
     }
 
@@ -81,6 +90,7 @@ object OsmSpeedLimitService {
             var joinDeferred: CompletableDeferred<OsmRoadSpeedLimit?>? = null
             var ownDeferred: CompletableDeferred<OsmRoadSpeedLimit?>? = null
             var fallbackCached: OsmRoadSpeedLimit? = null
+            val minGapMs = if (isBatterySaverActive) SAVER_MIN_NETWORK_QUERY_GAP_MS else MIN_NETWORK_QUERY_GAP_MS
 
             synchronized(cacheLock) {
                 val running = activeLookup
@@ -88,7 +98,7 @@ object OsmSpeedLimitService {
                     joinDeferred = running.deferred
                 } else {
                     val now = System.currentTimeMillis()
-                    if ((now - lastNetworkAttemptMs) < MIN_NETWORK_QUERY_GAP_MS) {
+                    if ((now - lastNetworkAttemptMs) < minGapMs) {
                         fallbackCached = lastCache?.result
                     } else {
                         lastNetworkAttemptMs = now

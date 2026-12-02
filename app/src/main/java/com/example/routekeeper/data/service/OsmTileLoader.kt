@@ -32,15 +32,28 @@ object OsmTileLoader {
         .readTimeout(6, TimeUnit.SECONDS)
         .build()
 
-    fun getMemoryTile(z: Int, x: Int, y: Int): Bitmap? = memoryCache.get(key(z, x, y))
+    fun getMemoryTile(z: Int, x: Int, y: Int, lowDetail: Boolean = false): Bitmap? =
+        memoryCache.get(key(z, x, y, lowDetail))
 
-    suspend fun loadTile(context: Context, z: Int, x: Int, y: Int): Bitmap? {
+    suspend fun loadTile(
+        context: Context,
+        z: Int,
+        x: Int,
+        y: Int,
+        lowDetail: Boolean = false
+    ): Bitmap? {
         val maxTile = 1 shl z
         if (z < 0 || z > 19 || y < 0 || y >= maxTile) return null
         val wrappedX = ((x % maxTile) + maxTile) % maxTile
-        val cacheKey = key(z, wrappedX, y)
+        val cacheKey = key(z, wrappedX, y, lowDetail)
 
         memoryCache.get(cacheKey)?.let { return it }
+
+        val decodeOptions = if (lowDetail) {
+            BitmapFactory.Options().apply { inSampleSize = 2 }
+        } else {
+            null
+        }
 
         return withContext(Dispatchers.IO) {
             memoryCache.get(cacheKey)?.let { return@withContext it }
@@ -49,7 +62,7 @@ object OsmTileLoader {
             val diskFile = File(cacheDir, "${z}_${wrappedX}_$y.png")
 
             if (diskFile.exists() && diskFile.length() > 100L) {
-                val bmp = BitmapFactory.decodeFile(diskFile.absolutePath)
+                val bmp = BitmapFactory.decodeFile(diskFile.absolutePath, decodeOptions)
                 if (bmp != null) {
                     memoryCache.put(cacheKey, bmp)
                     return@withContext bmp
@@ -67,7 +80,7 @@ object OsmTileLoader {
                     if (response.isSuccessful) {
                         val bytes = response.body?.bytes()
                         if (bytes != null && bytes.isNotEmpty()) {
-                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
                             if (bmp != null) {
                                 memoryCache.put(cacheKey, bmp)
                                 runCatching {
@@ -84,7 +97,8 @@ object OsmTileLoader {
         }
     }
 
-    private fun key(z: Int, x: Int, y: Int): String = "$z/$x/$y"
+    private fun key(z: Int, x: Int, y: Int, lowDetail: Boolean): String =
+        if (lowDetail) "$z/$x/$y/low" else "$z/$x/$y"
 
     fun lonToWorldX(lon: Double, zoom: Double): Double {
         val scale = TILE_SIZE * 2.0.pow(zoom)

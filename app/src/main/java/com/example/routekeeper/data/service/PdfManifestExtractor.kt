@@ -180,12 +180,13 @@ object PdfManifestExtractor {
     internal fun reconstructRouteTableFromSpans(
         spans: List<PdfTextSpan>,
         pageWidth: Float = 612f,
-        includeHeader: Boolean = true
+        includeHeader: Boolean = true,
+        leftColMaxX: Float = pageWidth * 0.136f,
+        rightColMinX: Float = pageWidth * 0.67f,
+        anchorVerticalPadding: Float = 8f,
+        useSequentialStopFallback: Boolean = true
     ): String? {
         if (spans.isEmpty()) return null
-
-        val leftColMaxX = pageWidth * 0.136f   // ~83.2pt on 612pt US Letter
-        val rightColMinX = pageWidth * 0.67f   // ~410pt on 612pt US Letter
 
         val anchorSpans = spans
             .filter { span ->
@@ -200,7 +201,7 @@ object PdfManifestExtractor {
         val outputBlocks = mutableListOf<String>()
 
         if (includeHeader) {
-            val headerEndY = anchorSpans.first().y - 8f
+            val headerEndY = anchorSpans.first().y - anchorVerticalPadding
             val headerSpans = spans.filter { it.y < headerEndY }
             val headerLines = groupSpansIntoLines(headerSpans)
                 .map { lineSpans -> lineSpans.joinToString(" ") { it.text }.trim() }
@@ -212,8 +213,8 @@ object PdfManifestExtractor {
 
         for (i in anchorSpans.indices) {
             val anchor = anchorSpans[i]
-            val bandTop = anchor.y - 8f
-            val bandBottom = if (i + 1 < anchorSpans.size) anchorSpans[i + 1].y - 8f else Float.MAX_VALUE
+            val bandTop = anchor.y - anchorVerticalPadding
+            val bandBottom = if (i + 1 < anchorSpans.size) anchorSpans[i + 1].y - anchorVerticalPadding else Float.MAX_VALUE
             val bandSpans = spans.filter { it.y >= bandTop && it.y < bandBottom }
 
             // 1. Left column: stop number + stacked booked timeslot (start - end)
@@ -283,7 +284,8 @@ object PdfManifestExtractor {
 
             val address = DeliveryParser.cleanAddress(addressParts.joinToString(" "))
             val blockLines = buildList {
-                add("Stop #${dropNumber ?: (outputBlocks.size + 1)}")
+                val resolvedStopTag = dropNumber ?: if (useSequentialStopFallback) "${outputBlocks.size + 1}" else null
+                if (resolvedStopTag != null) add("Stop #$resolvedStopTag")
                 if (customerName.isNotBlank()) add("Customer Name: $customerName")
                 if (orderId.isNotBlank()) add("Order ID: $orderId")
                 if (primaryPhone.isNotBlank()) add("Phone: $primaryPhone")
@@ -303,13 +305,17 @@ object PdfManifestExtractor {
         return outputBlocks.joinToString("\n\n").takeIf { it.isNotBlank() }
     }
 
-    private fun buildHorizontalSpans(glyphs: List<PdfGlyph>): List<PdfTextSpan> {
+    internal fun buildHorizontalSpans(
+        glyphs: List<PdfGlyph>,
+        yTolerance: Float = 3.5f,
+        columnGapThreshold: Float = 12f
+    ): List<PdfTextSpan> {
         val yBuckets = mutableListOf<MutableList<PdfGlyph>>()
         val sorted = glyphs.sortedWith(compareBy<PdfGlyph> { it.y }.thenBy { it.x })
 
         for (g in sorted) {
             val target = yBuckets.lastOrNull()?.takeIf { bucket ->
-                abs(g.y - bucket.first().y) <= 3.5f
+                abs(g.y - bucket.first().y) <= yTolerance
             }
             if (target != null) {
                 target.add(g)
@@ -333,7 +339,7 @@ object PdfManifestExtractor {
                     continue
                 }
                 val gap = g.x - prevEndX
-                if (gap > 12f) {
+                if (gap > columnGapThreshold) {
                     val flushed = sb.toString().trim()
                     if (flushed.isNotBlank()) {
                         spans.add(PdfTextSpan(x = spanStartX, y = spanAvgY, text = flushed))
@@ -355,12 +361,15 @@ object PdfManifestExtractor {
         return spans
     }
 
-    private fun groupSpansIntoLines(spans: List<PdfTextSpan>): List<List<PdfTextSpan>> {
+    internal fun groupSpansIntoLines(
+        spans: List<PdfTextSpan>,
+        yTolerance: Float = 3.5f
+    ): List<List<PdfTextSpan>> {
         if (spans.isEmpty()) return emptyList()
         val sorted = spans.sortedWith(compareBy<PdfTextSpan> { it.y }.thenBy { it.x })
         val lines = mutableListOf<MutableList<PdfTextSpan>>()
         for (span in sorted) {
-            val current = lines.lastOrNull()?.takeIf { abs(span.y - it.first().y) <= 3.5f }
+            val current = lines.lastOrNull()?.takeIf { abs(span.y - it.first().y) <= yTolerance }
             if (current != null) {
                 current.add(span)
             } else {

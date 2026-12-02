@@ -9,8 +9,41 @@ import org.junit.Test
 class DeliveryParserTest {
 
     @Test
-    fun `sample delivery note parses all 6 stops unmarked as delivered`() {
-        val stops = DeliveryParser.parseDeliveryList(DeliveryParser.SAMPLE_DELIVERY_NOTE_TEXT)
+    fun `structured delivery note parses all 6 stops unmarked as delivered`() {
+        val sampleNote = """
+            ROUTE MANIFEST: CENTRAL DISPATCH
+            --------------------------------------------------
+            Customer Name: Arthur Pendelton
+            Phone Number: +44 20 7946 0192 (Order ID: ORD-9921)
+            Address: 10 Downing Street, London, SW1A 2AA
+            Time Slot: 09:00 - 10:00 (1h slot)
+
+            Customer Name: Beatrice Higgins
+            Phone Number: +44 20 7946 0843 (Order ID: ORD-9922)
+            Address: 221B Baker Street, Marylebone, London, NW1 6XE
+            Time Slot: 10:00 - 11:00 (1h slot)
+
+            Customer Name: Charles Montgomery
+            Phone Number: +44 20 7946 0521 (Order ID: ORD-9923)
+            Address: Russell Square, Bloomsbury, London, WC1B 5EH
+            Time Slot: 11:00 - 12:00 (1h slot)
+
+            Customer Name: Eleanor Vance
+            Phone Number: +44 20 7946 0317 (Order ID: ORD-9924)
+            Address: Covent Garden Piazza, London, WC2E 8HD
+            Time Slot: 13:00 - 17:00 (4h slot)
+
+            Customer Name: David Sterling
+            Phone Number: +44 20 7946 0462 (Order ID: ORD-9925)
+            Address: Trafalgar Square, Westminster, London, WC2N 5DN
+            Time Slot: 13:00 - 17:00 (4h slot)
+
+            Customer Name: Fiona Gallagher
+            Phone Number: +44 20 7946 0779 (Order ID: ORD-9926)
+            Address: Borough Market, Southwark, London, SE1 1TL
+            Time Slot: 17:00 - 18:00 (1h slot)
+        """.trimIndent()
+        val stops = DeliveryParser.parseDeliveryList(sampleNote)
         assertEquals(6, stops.size)
         assertTrue(stops.none { it.delivered })
         assertEquals("Arthur Pendelton", stops[0].name)
