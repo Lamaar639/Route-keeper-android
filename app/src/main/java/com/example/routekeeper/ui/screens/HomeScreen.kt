@@ -28,6 +28,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Navigation
@@ -48,6 +49,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.example.routekeeper.ui.components.AddDeliveryDialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -74,6 +79,7 @@ fun HomeScreen(
     val paceStats by viewModel.paceStats.collectAsState()
     val colors = RouteTheme.colors
     val haptics = rememberRouteHapticController()
+    var showAddDeliveryModal by remember { mutableStateOf(false) }
 
     val pdfPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -515,6 +521,37 @@ fun HomeScreen(
                             }
                         }
 
+                        // Build Custom Route / Add Deliveries Manually
+                        Button(
+                            onClick = {
+                                viewModel.createEmptyCustomRoute()
+                                showAddDeliveryModal = true
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("home_create_custom_route_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.heroCardContainer,
+                                contentColor = colors.onHeroPrimary
+                            ),
+                            border = BorderStroke(1.2.dp, colors.accent.copy(alpha = 0.5f))
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddLocationAlt,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Add Deliveries / Pin on Map (No Manifest)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
+                            )
+                        }
+
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -761,4 +798,28 @@ fun HomeScreen(
             }
         }
     }
+
+    if (showAddDeliveryModal) {
+        AddDeliveryDialog(
+            initialIsRolledOrder = false,
+            existingStopsCount = activeDraft?.stops?.size ?: 0,
+            onDismiss = { showAddDeliveryModal = false },
+            onConfirmAdd = { name, addr, phone, sTime, eTime, notes, isRolled, lat, lon ->
+                viewModel.addDeliveryStop(
+                    name = name,
+                    address = addr,
+                    phone = phone,
+                    timeslotStart = sTime,
+                    timeslotEnd = eTime,
+                    notes = notes,
+                    isRolledOrder = isRolled,
+                    latitude = lat,
+                    longitude = lon
+                )
+                showAddDeliveryModal = false
+                onNavigateToRoute()
+            }
+        )
+    }
 }
+

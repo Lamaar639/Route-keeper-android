@@ -538,6 +538,70 @@ fun VideoExportDialog(
                         }
                     }
 
+                    // Video Resolution Selector (Up to 4K)
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                            border = BorderStroke(1.dp, colors.borderSubtle)
+                        ) {
+                            Column(modifier = Modifier.padding(14.dp)) {
+                                Text("VIDEO RESOLUTION", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
+                                Spacer(modifier = Modifier.height(10.dp))
+
+                                val resolutions = listOf(
+                                    Triple("4K", "4K Ultra HD", "3840x2160"),
+                                    Triple("2.5k", "2.5K QHD", "2560x1440"),
+                                    Triple("1080p", "1080p FHD", "1920x1080"),
+                                    Triple("720p", "720p HD", "1280x720")
+                                )
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    resolutions.forEach { (key, title, sub) ->
+                                        val isSelected = settings.resolution == key
+                                        Box(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .clip(RoundedCornerShape(8.dp))
+                                                .background(if (isSelected) colors.accentContainer else colors.canvasBg)
+                                                .border(
+                                                    width = if (isSelected) 2.dp else 1.dp,
+                                                    color = if (isSelected) colors.brandPrimary else colors.borderSubtle,
+                                                    shape = RoundedCornerShape(8.dp)
+                                                )
+                                                .clickable(enabled = !isExporting) {
+                                                    viewModel.updateVideoExportSettings(settings.copy(resolution = key))
+                                                }
+                                                .padding(vertical = 8.dp, horizontal = 4.dp)
+                                                .testTag("video_res_${key.lowercase().replace(".", "_")}"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                                Text(
+                                                    text = key,
+                                                    fontWeight = FontWeight.Black,
+                                                    fontSize = 13.sp,
+                                                    color = if (isSelected) colors.onAccentContainer else colors.textPrimary
+                                                )
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(
+                                                    text = sub,
+                                                    fontSize = 8.5.sp,
+                                                    color = if (isSelected) colors.onAccentContainer.copy(alpha = 0.8f) else colors.textMuted,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // Aspect Ratio Selector
                     item {
                         Card(

@@ -67,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.routekeeper.data.model.Coordinate
 import com.example.routekeeper.data.service.RoutingService
+import com.example.routekeeper.ui.components.LeafletRouteMapView
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.viewmodel.RouteViewModel
 import kotlin.math.max
@@ -293,183 +294,19 @@ fun DriverProgressScreen(
             }
         }
 
-        // Actual Route Taken vs Planned Route Map Plot
+        // Actual Route Taken vs Planned Route Map Plot (Interactive Leaflet Map)
         item {
-            Card(
+            LeafletRouteMapView(
+                stops = summary.stops,
+                plannedPath = summary.plannedPath,
+                actualTrack = summary.actualTrack,
+                activeNavigatingStopId = summary.activeNavigatingStopId,
+                isRecordingGps = summary.isRecordingGps,
+                mapTitle = "ACTUAL ROUTE DRIVEN VS PLANNED",
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("driver_progress_map_card"),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = androidx.compose.foundation.BorderStroke(1.dp, colors.borderSubtle)
-            ) {
-                Column(modifier = Modifier.padding(14.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(imageVector = Icons.Default.GpsFixed, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "ACTUAL ROUTE DRIVEN VS PLANNED",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textMuted
-                            )
-                        }
-                        Text(
-                            text = "${summary.actualTrack.size} GPS pts",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.brandPrimary
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(270.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(colors.canvasBg)
-                            .border(1.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
-                    ) {
-                        val allCoords = remember(summary.stops, summary.plannedPath, summary.actualTrack) {
-                            buildList {
-                                summary.stops.forEach { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
-                                addAll(summary.plannedPath)
-                                summary.actualTrack.forEach { add(Coordinate(it.latitude, it.longitude)) }
-                            }
-                        }
-
-                        if (allCoords.isEmpty()) {
-                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                Text("No route coordinates available yet.", color = colors.textMuted, fontSize = 12.sp)
-                            }
-                        } else {
-                            Canvas(modifier = Modifier.fillMaxSize().padding(22.dp)) {
-                                val w = size.width
-                                val h = size.height
-                                val minLat = allCoords.minOf { it.latitude }
-                                val maxLat = allCoords.maxOf { it.latitude }
-                                val minLon = allCoords.minOf { it.longitude }
-                                val maxLon = allCoords.maxOf { it.longitude }
-                                val latSpan = max(maxLat - minLat, 0.004)
-                                val lonSpan = max(maxLon - minLon, 0.004)
-
-                                fun toPx(lat: Double, lon: Double): Offset {
-                                    val x = ((lon - minLon) / lonSpan * w).toFloat().coerceIn(8f, w - 8f)
-                                    val y = ((maxLat - lat) / latSpan * h).toFloat().coerceIn(8f, h - 8f)
-                                    return Offset(x, y)
-                                }
-
-                                // Planned route (dashed subtle blue)
-                                val refPts = if (summary.plannedPath.size >= 2) {
-                                    summary.plannedPath.map { toPx(it.latitude, it.longitude) }
-                                } else {
-                                    summary.stops.mapNotNull {
-                                        if (it.latitude != null && it.longitude != null) toPx(it.latitude, it.longitude) else null
-                                    }
-                                }
-                                if (refPts.size >= 2) {
-                                    val pPath = Path().apply {
-                                        refPts.forEachIndexed { idx, pt -> if (idx == 0) moveTo(pt.x, pt.y) else lineTo(pt.x, pt.y) }
-                                    }
-                                    drawPath(
-                                        path = pPath,
-                                        color = colors.navAccent.copy(alpha = 0.55f),
-                                        style = Stroke(
-                                            width = 2.5.dp.toPx(),
-                                            cap = StrokeCap.Round,
-                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
-                                        )
-                                    )
-                                }
-
-                                // Stop pins
-                                summary.stops.forEach { stop ->
-                                    if (stop.latitude != null && stop.longitude != null) {
-                                        val pt = toPx(stop.latitude, stop.longitude)
-                                        val c = if (stop.delivered) colors.deliveredAccent else colors.brandPrimary
-                                        drawCircle(color = c, radius = 8.dp.toPx(), center = pt)
-                                        drawCircle(color = colors.cardSurface, radius = 4.dp.toPx(), center = pt)
-                                    }
-                                }
-
-                                // Actual GPS Driven Path color-coded by speed
-                                val actual = summary.actualTrack
-                                if (actual.size >= 2) {
-                                    for (i in 0 until actual.size - 1) {
-                                        val a = actual[i]
-                                        val b = actual[i + 1]
-                                        val p1 = toPx(a.latitude, a.longitude)
-                                        val p2 = toPx(b.latitude, b.longitude)
-                                        val segSpeed = max(a.speedMph, b.speedMph)
-                                        val segLimit = max(a.speedLimitMph, b.speedLimitMph)
-                                        val segColor = when {
-                                            a.isSpeeding || b.isSpeeding || segSpeed > segLimit -> colors.dangerAccent
-                                            segSpeed >= segLimit * 0.85f -> colors.warningAccent
-                                            else -> colors.deliveredAccent
-                                        }
-                                        drawLine(
-                                            color = segColor,
-                                            start = p1,
-                                            end = p2,
-                                            strokeWidth = 4.5.dp.toPx(),
-                                            cap = StrokeCap.Round
-                                        )
-                                    }
-                                }
-                                if (actual.isNotEmpty()) {
-                                    val startPt = toPx(actual.first().latitude, actual.first().longitude)
-                                    val endPt = toPx(actual.last().latitude, actual.last().longitude)
-                                    drawCircle(color = colors.brandPrimary, radius = 7.dp.toPx(), center = startPt)
-                                    drawCircle(color = colors.navAccent, radius = 9.dp.toPx(), center = endPt)
-                                    drawCircle(color = Color.White, radius = 4.dp.toPx(), center = endPt)
-                                }
-                            }
-                        }
-
-                        if (summary.actualTrack.isEmpty()) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .padding(10.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(colors.cardSurface.copy(alpha = 0.94f))
-                                    .padding(horizontal = 10.dp, vertical = 6.dp)
-                            ) {
-                                Text(
-                                    text = if (summary.isActiveRoute) {
-                                        "Tap Resume GPS or Navigate to plot actual route every ${preferences.gpsIntervalSeconds}s"
-                                    } else {
-                                        "No live GPS breadcrumbs recorded for this route"
-                                    },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.textMuted
-                                )
-                            }
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    // Map Legend
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        LegendDot(color = colors.navAccent.copy(alpha = 0.7f), label = "Planned")
-                        LegendDot(color = colors.deliveredAccent, label = "Within Limit")
-                        LegendDot(color = colors.warningAccent, label = "Near Limit")
-                        LegendDot(color = colors.dangerAccent, label = "Speeding")
-                    }
-                }
-            }
+                    .testTag("driver_progress_map_card")
+            )
         }
 
         // Telemetry Summary Metrics

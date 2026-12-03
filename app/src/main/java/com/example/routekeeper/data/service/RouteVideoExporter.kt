@@ -68,11 +68,30 @@ object RouteVideoExporter {
     ): ExportedVideoResult = withContext(Dispatchers.IO) {
         val useActual = settings.videoSource == "actual" && actualTrack.size >= 2
 
-        val (width, height) = when (settings.aspectRatio) {
-            "16:9" -> 1280 to 720
-            "1:1" -> 720 to 720
-            else -> 720 to 1280
+        val (rawW, rawH, bitrate) = when (settings.resolution) {
+            "4K" -> when (settings.aspectRatio) {
+                "16:9" -> Triple(3840, 2160, 24_000_000)
+                "1:1" -> Triple(2160, 2160, 22_000_000)
+                else -> Triple(2160, 3840, 22_000_000)
+            }
+            "2.5k" -> when (settings.aspectRatio) {
+                "16:9" -> Triple(2560, 1440, 12_000_000)
+                "1:1" -> Triple(1440, 1440, 10_000_000)
+                else -> Triple(1440, 2560, 10_000_000)
+            }
+            "1080p" -> when (settings.aspectRatio) {
+                "16:9" -> Triple(1920, 1080, 6_000_000)
+                "1:1" -> Triple(1080, 1080, 5_000_000)
+                else -> Triple(1080, 1920, 5_000_000)
+            }
+            else -> when (settings.aspectRatio) {
+                "16:9" -> Triple(1280, 720, 2_400_000)
+                "1:1" -> Triple(720, 720, 2_000_000)
+                else -> Triple(720, 1280, 2_000_000)
+            }
         }
+        val width = rawW
+        val height = rawH
 
         val exportsDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val safeName = routeName.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(28)
@@ -142,7 +161,7 @@ object RouteVideoExporter {
         try {
             val format = MediaFormat.createVideoFormat(MIME_TYPE, width, height).apply {
                 setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, BIT_RATE)
+                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
                 setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
                 setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL)
             }

@@ -25,13 +25,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Coffee
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.HourglassBottom
 import androidx.compose.material.icons.filled.Keyboard
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Warehouse
+import com.example.routekeeper.ui.components.AddDeliveryDialog
+import com.example.routekeeper.ui.components.SetStartEndPointDialog
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -89,6 +96,8 @@ fun PreRouteReviewScreen(
     var dwellMinutes by remember { mutableDoubleStateOf(draft?.defaultDwellMinutes ?: 6.5) }
     var restStopCount by remember { mutableIntStateOf(draft?.restStopCount ?: 2) }
     var showExactTimePicker by remember { mutableStateOf(false) }
+    var showAddDeliveryModal by remember { mutableStateOf(false) }
+    var showStartEndModal by remember { mutableStateOf<Boolean?>(null) }
 
     LaunchedEffect(draft?.id, draft?.departureStartTime) {
         draft?.departureStartTime?.let { departureTime = it }
@@ -472,15 +481,142 @@ fun PreRouteReviewScreen(
             }
         }
 
-        // Extracted Stops List Header
+        // Start & End Depot Points
         item {
-            Text(
-                text = "STOPS TO OPTIMIZE (${stops.size})",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textMuted,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp
-            )
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("start_end_points_card"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                border = BorderStroke(1.dp, colors.borderSubtle)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(imageVector = Icons.Default.Warehouse, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "START & END POINTS (DEPOT / RETURN)",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = colors.textMuted,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    // Start Point Row
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.canvasBg,
+                        border = BorderStroke(1.dp, colors.borderSubtle)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Start: ${draft?.startStop?.name ?: "Not Set (Starts at First Drop)"}",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = if (draft?.startStop != null) colors.textPrimary else colors.textMuted
+                                )
+                                if (draft?.startStop != null) {
+                                    Text(
+                                        text = draft?.startStop?.address ?: "",
+                                        fontSize = 11.sp,
+                                        color = colors.textMuted,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showStartEndModal = true },
+                                modifier = Modifier.height(34.dp).testTag("set_start_point_button"),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Text(if (draft?.startStop != null) "Edit" else "+ Add Depot", fontSize = 11.sp)
+                            }
+                        }
+                    }
+
+                    // End Point Row
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        color = colors.canvasBg,
+                        border = BorderStroke(1.dp, colors.borderSubtle)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "End: ${draft?.endStop?.name ?: "Not Set (Finishes at Last Drop)"}",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = if (draft?.endStop != null) colors.textPrimary else colors.textMuted
+                                )
+                                if (draft?.endStop != null) {
+                                    Text(
+                                        text = draft?.endStop?.address ?: "",
+                                        fontSize = 11.sp,
+                                        color = colors.textMuted,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                            OutlinedButton(
+                                onClick = { showStartEndModal = false },
+                                modifier = Modifier.height(34.dp).testTag("set_end_point_button"),
+                                shape = RoundedCornerShape(8.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp)
+                            ) {
+                                Text(if (draft?.endStop != null) "Edit" else "+ Add Return", fontSize = 11.sp)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Extracted Stops List Header with Add Extra Delivery Action
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "STOPS TO OPTIMIZE (${stops.size})",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = colors.textMuted,
+                    fontWeight = FontWeight.Bold,
+                    letterSpacing = 0.8.sp
+                )
+
+                Button(
+                    onClick = { showAddDeliveryModal = true },
+                    modifier = Modifier.height(36.dp).testTag("add_extra_delivery_button"),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = colors.brandPrimary),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(imageVector = Icons.Default.Add, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("+ Add Delivery", fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
+                }
+            }
         }
 
         itemsIndexed(stops, key = { _, stop -> stop.id }) { idx, stop ->
@@ -488,7 +624,10 @@ fun PreRouteReviewScreen(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(1.dp, colors.borderSubtle)
+                border = BorderStroke(
+                    1.dp,
+                    if (stop.isRolledOrder) Color(0xFFF59E0B) else colors.borderSubtle
+                )
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
                     Row(
@@ -499,7 +638,7 @@ fun PreRouteReviewScreen(
                             modifier = Modifier
                                 .size(28.dp)
                                 .clip(RoundedCornerShape(6.dp))
-                                .background(colors.brandPrimary),
+                                .background(if (stop.isRolledOrder) Color(0xFFD97706) else colors.brandPrimary),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
@@ -511,13 +650,64 @@ fun PreRouteReviewScreen(
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = stop.name,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary,
-                                fontSize = 14.sp
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = stop.name,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary,
+                                        fontSize = 14.sp
+                                    )
+                                    if (stop.isRolledOrder) {
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = Color(0xFFFEF3C7),
+                                            border = BorderStroke(1.dp, Color(0xFFF59E0B)),
+                                            modifier = Modifier.testTag("rolled_order_badge_${stop.id}")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Replay,
+                                                    contentDescription = null,
+                                                    tint = Color(0xFFD97706),
+                                                    modifier = Modifier.size(11.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                                Text(
+                                                    text = "ROLLED ORDER",
+                                                    fontSize = 9.5.sp,
+                                                    fontWeight = FontWeight.Black,
+                                                    color = Color(0xFF92400E)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                IconButton(
+                                    onClick = { viewModel.removeDeliveryStop(stop.id) },
+                                    modifier = Modifier.size(28.dp).testTag("delete_stop_${stop.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.DeleteOutline,
+                                        contentDescription = "Remove Stop",
+                                        tint = colors.dangerAccent.copy(alpha = 0.8f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
                             val origDrop = stop.dropNumber ?: stop.sourceSequence.takeIf { it > 0 }?.toString()
                             val paperworkMeta = buildList {
                                 if (!origDrop.isNullOrBlank()) add("Drop #$origDrop")
@@ -656,4 +846,48 @@ fun PreRouteReviewScreen(
             }
         }
     }
+
+    if (showAddDeliveryModal) {
+        AddDeliveryDialog(
+            initialIsRolledOrder = true,
+            existingStopsCount = stops.size,
+            onDismiss = { showAddDeliveryModal = false },
+            onConfirmAdd = { name, addr, phone, sTime, eTime, notes, isRolled, lat, lon ->
+                viewModel.addDeliveryStop(
+                    name = name,
+                    address = addr,
+                    phone = phone,
+                    timeslotStart = sTime,
+                    timeslotEnd = eTime,
+                    notes = notes,
+                    isRolledOrder = isRolled,
+                    latitude = lat,
+                    longitude = lon
+                )
+                showAddDeliveryModal = false
+            }
+        )
+    }
+
+    showStartEndModal?.let { isStart ->
+        SetStartEndPointDialog(
+            isStart = isStart,
+            currentStop = if (isStart) draft?.startStop else draft?.endStop,
+            otherStop = if (isStart) draft?.endStop else draft?.startStop,
+            onDismiss = { showStartEndModal = null },
+            onClear = {
+                if (isStart) viewModel.clearStartPoint() else viewModel.clearEndPoint()
+                showStartEndModal = null
+            },
+            onConfirm = { name, addr ->
+                if (isStart) {
+                    viewModel.setStartPoint(name, addr)
+                } else {
+                    viewModel.setEndPoint(name, addr)
+                }
+                showStartEndModal = null
+            }
+        )
+    }
 }
+

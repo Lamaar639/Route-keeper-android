@@ -109,6 +109,12 @@ object RoutingService {
         onStopUpdated = onStopUpdated
     )
 
+    suspend fun reverseGeocode(
+        lat: Double,
+        lon: Double,
+        context: Context? = null
+    ): String = GeocodingService.reverseGeocode(lat = lat, lon = lon, context = context)
+
     private fun parseClockMinutes(clock: String): Int? {
         val parts = clock.trim().split(":")
         val h = parts.getOrNull(0)?.toIntOrNull() ?: return null
@@ -117,11 +123,13 @@ object RoutingService {
         return h * 60 + m
     }
 
-    // Solve optimal sequence respecting customer booked time windows + travel distance
+    // Solve optimal sequence respecting customer booked time windows + travel distance + optional start/end depot
     fun optimizeTour(
         stops: List<DeliveryStop>,
         departureStartTime: String = "09:00",
-        defaultDwellMinutes: Double = 6.5
+        defaultDwellMinutes: Double = 6.5,
+        startStop: DeliveryStop? = null,
+        endStop: DeliveryStop? = null
     ): List<DeliveryStop> {
         val validStops = stops.filter { it.latitude != null && it.longitude != null }
         val invalidStops = stops.filter { it.latitude == null || it.longitude == null }
@@ -132,7 +140,26 @@ object RoutingService {
             // Greedy Nearest Neighbor + 2-opt when no time windows exist
             val unvisited = validStops.toMutableList()
             val tour = mutableListOf<DeliveryStop>()
-            var current = unvisited.removeAt(0)
+            
+            // If startStop exists, pick closest to start depot
+            val startCoord = if (startStop?.latitude != null && startStop.longitude != null) {
+                Coordinate(startStop.latitude, startStop.longitude)
+            } else null
+
+            var current = if (startCoord != null) {
+                var bestFirstIdx = 0
+                var bestFirstDist = Double.MAX_VALUE
+                for (i in unvisited.indices) {
+                    val d = haversineDistanceMeters(startCoord, Coordinate(unvisited[i].latitude!!, unvisited[i].longitude!!))
+                    if (d < bestFirstDist) {
+                        bestFirstDist = d
+                        bestFirstIdx = i
+                    }
+                }
+                unvisited.removeAt(bestFirstIdx)
+            } else {
+                unvisited.removeAt(0)
+            }
             tour.add(current)
 
             while (unvisited.isNotEmpty()) {
@@ -190,6 +217,9 @@ object RoutingService {
         var current: DeliveryStop? = null
         val unvisited = validStops.toMutableList()
         val tour = mutableListOf<DeliveryStop>()
+        val startCoord = if (startStop?.latitude != null && startStop.longitude != null) {
+            Coordinate(startStop.latitude, startStop.longitude)
+        } else null
 
         while (unvisited.isNotEmpty()) {
             var bestIdx = 0
@@ -199,14 +229,16 @@ object RoutingService {
             for (i in unvisited.indices) {
                 val cand = unvisited[i]
                 val distMeters = if (current == null) {
-                    0.0
+                    if (startCoord != null) {
+                        haversineDistanceMeters(startCoord, Coordinate(cand.latitude!!, cand.longitude!!))
+                    } else 0.0
                 } else {
                     haversineDistanceMeters(
                         Coordinate(current.latitude!!, current.longitude!!),
                         Coordinate(cand.latitude!!, cand.longitude!!)
                     )
                 }
-                val travelMins = if (current == null) 0.0 else (distMeters / 416.0).coerceAtLeast(3.0)
+                val travelMins = if (current == null && startCoord == null) 0.0 else (distMeters / 416.0).coerceAtLeast(3.0)
                 val rawArrival = simMinutes + travelMins
                 val candDwell = cand.serviceTimeMinutes.takeIf { it > 0 } ?: defaultDwellMinutes
 
@@ -267,10 +299,14 @@ object RoutingService {
     fun calculateSchedule(
         stops: List<DeliveryStop>,
         departureStartTime: String = "09:00",
-        defaultDwellMinutes: Double = 6.5
+        defaultDwellMinutes: Double = 6.5,
+        startStop: DeliveryStop? = null,
+        endStop: DeliveryStop? = null
     ): List<DeliveryStop> {
         var currentMinutes = parseClockMinutes(departureStartTime) ?: (9 * 60)
-        var lastValidCoord: Coordinate? = null
+        var lastValidCoord: Coordinate? = if (startStop?.latitude != null && startStop.longitude != null) {
+            Coordinate(startStop.latitude, startStop.longitude)
+        } else null
 
         val result = mutableListOf<DeliveryStop>()
         for (i in stops.indices) {
@@ -506,9 +542,16 @@ object RoutingService {
     suspend fun fetchRoadNavigationRoute(
         stops: List<DeliveryStop>,
         departureStartTime: String = "09:00",
-        historicalBreadcrumbs: List<GpsBreadcrumb> = emptyList()
+        historicalBreadcrumbs: List<GpsBreadcrumb> = emptyList(),
+        startStop: DeliveryStop? = null,
+        endStop: DeliveryStop? = null
     ): RoadNavigationResult = withContext(Dispatchers.IO) {
-        val located = stops.filter { it.latitude != null && it.longitude != null }
+        val effectiveStops = buildList {
+            if (startStop?.latitude != null && startStop.longitude != null) add(startStop)
+            addAll(stops)
+            if (endStop?.latitude != null && endStop.longitude != null) add(endStop)
+        }
+        val located = effectiveStops.filter { it.latitude != null && it.longitude != null }
         if (located.size < 2) {
             val single = located.map { Coordinate(it.latitude!!, it.longitude!!) }
             return@withContext RoadNavigationResult(

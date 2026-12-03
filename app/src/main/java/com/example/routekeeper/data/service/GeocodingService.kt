@@ -759,4 +759,52 @@ object GeocodingService {
         }
         return null
     }
+
+    suspend fun reverseGeocode(lat: Double, lon: Double, context: Context? = null): String = withContext(Dispatchers.IO) {
+        if (context != null && Geocoder.isPresent()) {
+            try {
+                val geocoder = Geocoder(context, Locale.getDefault())
+                @Suppress("DEPRECATION")
+                val addresses = geocoder.getFromLocation(lat, lon, 1)
+                if (!addresses.isNullOrEmpty()) {
+                    val addr = addresses[0]
+                    val lines = (0..addr.maxAddressLineIndex).mapNotNull { addr.getAddressLine(it) }
+                    if (lines.isNotEmpty()) {
+                        return@withContext lines.joinToString(", ")
+                    }
+                    val feature = addr.featureName
+                    val thoroughfare = addr.thoroughfare
+                    val postal = addr.postalCode
+                    val locality = addr.locality
+                    val parts = listOfNotNull(feature, thoroughfare, locality, postal).distinct()
+                    if (parts.isNotEmpty()) {
+                        return@withContext parts.joinToString(", ")
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        try {
+            val url = "https://nominatim.openstreetmap.org/reverse?lat=$lat&lon=$lon&format=json&zoom=18&addressdetails=1"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "RouteKeeper-Android/1.0")
+                .header("Accept", "application/json")
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string()
+                    if (!body.isNullOrBlank()) {
+                        val json = JSONObject(body)
+                        val displayName = json.optString("display_name")
+                        if (displayName.isNotBlank()) {
+                            val clean = displayName.split(",").take(4).joinToString(",").trim()
+                            return@withContext clean
+                        }
+                    }
+                }
+            }
+        } catch (_: Exception) {}
+        return@withContext "Location (%.5f, %.5f)".format(lat, lon)
+    }
 }
+

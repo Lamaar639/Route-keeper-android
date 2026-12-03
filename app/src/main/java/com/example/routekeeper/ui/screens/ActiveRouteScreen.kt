@@ -91,17 +91,18 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.model.GeocodeStatus
-import com.example.routekeeper.data.model.GoogleMapsTrafficReport
+import com.example.routekeeper.data.model.OpenTrafficReport
 import com.example.routekeeper.data.model.TrafficLevel
 import com.example.routekeeper.data.service.RoutingService
 import com.example.routekeeper.ui.components.InteractiveRouteMapCard
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.util.rememberRouteHapticController
-import com.example.routekeeper.ui.viewmodel.MapsTrafficUiState
+import com.example.routekeeper.ui.viewmodel.OpenTrafficUiState
 import com.example.routekeeper.ui.viewmodel.RouteViewModel
 
 @Composable
@@ -125,7 +126,7 @@ fun ActiveRouteScreen(
     val optimizingStep by viewModel.optimizingStep.collectAsState()
     val isFetchingRoadRoute by viewModel.isFetchingRoadRoute.collectAsState()
     val isBatterySaverActive by viewModel.isBatterySaverActive.collectAsState()
-    val mapsTrafficState by viewModel.mapsTrafficState.collectAsState()
+    val openTrafficState by viewModel.openTrafficState.collectAsState()
     val colors = RouteTheme.colors
     val haptics = rememberRouteHapticController()
 
@@ -229,9 +230,13 @@ fun ActiveRouteScreen(
     }
 
     val activeDraft = draft!!
-    val nextStopId = remember(activeDraft.stops) {
-        activeDraft.stops.firstOrNull { !it.delivered }?.id
+    val nextStopIndex = remember(activeDraft.stops) {
+        activeDraft.stops.indexOfFirst { !it.delivered }
     }
+    val nextStop = remember(activeDraft.stops, nextStopIndex) {
+        activeDraft.stops.getOrNull(nextStopIndex)
+    }
+    val nextStopId = nextStop?.id
 
     LazyColumn(
         modifier = Modifier
@@ -573,6 +578,55 @@ fun ActiveRouteScreen(
             }
         }
 
+        // Quick-Action Next Customer Card directly beneath Driver Pace HUD for fast completion & navigation
+        if (nextStop != null) {
+            item(key = "next_stop_quick_action") {
+                NextStopQuickActionCard(
+                    stop = nextStop,
+                    stopNumber = nextStopIndex + 1,
+                    isNavigatingNow = activeDraft.isRecordingGps && activeDraft.activeNavigatingStopId == nextStop.id,
+                    onOpenDetail = { onNavigateToStopDetail(nextStop) },
+                    onNavigate = { triggerNavigateWithAutoGps(nextStop) },
+                    onCompleteDelivery = {
+                        haptics.onMarkDoneClick(nextStop.delivered)
+                        viewModel.markStopDelivered(nextStop.id)
+                    }
+                )
+            }
+        } else if (activeDraft.stops.isNotEmpty()) {
+            item(key = "all_stops_completed_banner") {
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("next_stop_all_completed_banner"),
+                    shape = RoundedCornerShape(12.dp),
+                    color = colors.deliveredBg,
+                    border = BorderStroke(1.dp, colors.deliveredAccent.copy(alpha = 0.5f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "All Delivered",
+                            tint = colors.deliveredAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "All ${activeDraft.stops.size} deliveries completed!",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.deliveredAccent
+                        )
+                    }
+                }
+            }
+        }
+
         // Quick-Finder Bar & View Mode Toggle
         item {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -676,21 +730,16 @@ fun ActiveRouteScreen(
             }
         }
 
-        // Google Maps Live Traffic, Roadworks, Events & Delay Summary Card
+        // Open-Source OSM + OSRM Traffic, Roadworks & Corridor Summary Card
         item {
-            GoogleMapsTrafficSummaryCard(
-                state = mapsTrafficState,
-                fallbackReport = activeDraft.mapsTrafficReport,
-                onRefresh = { viewModel.refreshGoogleMapsTrafficSummary() },
-                onOpenPlaceUri = { uri ->
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri)))
-                    }
-                }
+            OpenTrafficSummaryCard(
+                state = openTrafficState,
+                fallbackReport = activeDraft.openTrafficReport,
+                onRefresh = { viewModel.refreshOpenTrafficSummary() }
             )
         }
 
-        // INTERACTIVE MAP VIEW (Road-following OSRM route + Google Maps traffic colors + street tiles)
+        // INTERACTIVE MAP VIEW (Road-following OSRM route + OSM road traffic colors + street tiles)
         if (viewMode == "map") {
             item {
                 InteractiveRouteMapCard(
@@ -707,7 +756,7 @@ fun ActiveRouteScreen(
                     selectedStopId = selectedMapStopId,
                     focusRequestToken = mapFocusToken,
                     lowDetailMap = isBatterySaverActive,
-                    mapsTrafficState = mapsTrafficState,
+                    openTrafficState = openTrafficState,
                     onSelectStop = { stop -> selectedMapStopId = stop?.id },
                     onOpenStopDetail = { stop -> onNavigateToStopDetail(stop) },
                     onNavigateStop = { stop -> triggerNavigateWithAutoGps(stop) },
@@ -716,7 +765,7 @@ fun ActiveRouteScreen(
                         viewModel.markStopDelivered(stop.id)
                     },
                     onRetryRoadRoute = { viewModel.refreshRoadNavigationForCurrentDraft() },
-                    onRefreshMapsTraffic = { viewModel.refreshGoogleMapsTrafficSummary() }
+                    onRefreshOpenTraffic = { viewModel.refreshOpenTrafficSummary() }
                 )
             }
 
@@ -1237,25 +1286,200 @@ fun StopRowCard(
     }
 }
 
+@Composable
+fun NextStopQuickActionCard(
+    stop: DeliveryStop,
+    stopNumber: Int,
+    isNavigatingNow: Boolean,
+    onOpenDetail: () -> Unit,
+    onNavigate: () -> Unit,
+    onCompleteDelivery: () -> Unit
+) {
+    val colors = RouteTheme.colors
+    val paperDrop = stop.dropNumber?.takeIf { it.isNotBlank() }
+        ?: stop.sourceSequence.takeIf { it > 0 }?.toString()
+
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("next_stop_quick_action_card"),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+        border = BorderStroke(1.5.dp, colors.brandPrimary.copy(alpha = 0.55f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Top Meta Row: Next Stop sequence, optional paper drop #, and time window
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = colors.accentContainer
+                    ) {
+                        Text(
+                            text = if (paperDrop != null) "NEXT #$stopNumber · Drop #$paperDrop" else "NEXT STOP #$stopNumber",
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = colors.onAccentContainer,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                    if (isNavigatingNow) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = colors.navAccent.copy(alpha = 0.14f)
+                        ) {
+                            Text(
+                                text = "NAVIGATING",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.navAccent,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+                }
+
+                stop.timeWindow?.let { tw ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.AccessTime,
+                            contentDescription = "Booked Time Slot",
+                            tint = colors.brandPrimary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = "${tw.startTime}-${tw.endTime}",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.brandPrimary
+                        )
+                    }
+                }
+            }
+
+            // Customer Name & Full Address (clickable to inspect stop detail)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onOpenDetail() }
+                    .padding(vertical = 2.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Text(
+                    text = stop.name.ifBlank { "Customer #$stopNumber" },
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.testTag("next_stop_quick_name")
+                )
+                Text(
+                    text = stop.address,
+                    fontSize = 12.5.sp,
+                    color = colors.textMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.testTag("next_stop_quick_address")
+                )
+            }
+
+            // 2 Quick Action Buttons: Navigate to Customer & Complete Delivery
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Button(
+                    onClick = onNavigate,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("next_stop_quick_navigate_button"),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isNavigatingNow) colors.navAccent else colors.brandPrimary,
+                        contentColor = colors.onBrandPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Navigation,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Navigate",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+
+                Button(
+                    onClick = onCompleteDelivery,
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag("next_stop_quick_complete_button"),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = colors.deliveredAccent,
+                        contentColor = colors.onBrandPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Complete",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun GoogleMapsTrafficSummaryCard(
-    state: MapsTrafficUiState,
-    fallbackReport: GoogleMapsTrafficReport?,
-    onRefresh: () -> Unit,
-    onOpenPlaceUri: (String) -> Unit
+fun OpenTrafficSummaryCard(
+    state: OpenTrafficUiState,
+    fallbackReport: OpenTrafficReport?,
+    onRefresh: () -> Unit
 ) {
     val colors = RouteTheme.colors
     val effectiveReport = when (state) {
-        is MapsTrafficUiState.Success -> state.report
-        is MapsTrafficUiState.Idle -> fallbackReport
-        else -> null
+        is OpenTrafficUiState.Ready -> state.report
+        is OpenTrafficUiState.Idle -> fallbackReport
+        is OpenTrafficUiState.Loading -> fallbackReport
     }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("google_maps_traffic_summary_card"),
+            .testTag("open_traffic_summary_card"),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
         border = BorderStroke(1.dp, colors.borderSubtle)
@@ -1283,358 +1507,260 @@ fun GoogleMapsTrafficSummaryCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "GOOGLE MAPS LIVE TRAFFIC",
+                        text = "OPEN-SOURCE TRAFFIC & ROADWORKS",
                         fontSize = 11.5.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = colors.brandPrimary,
-                        letterSpacing = 0.6.sp
+                        letterSpacing = 0.5.sp
                     )
                 }
 
                 IconButton(
                     onClick = onRefresh,
-                    enabled = state !is MapsTrafficUiState.Loading,
+                    enabled = state !is OpenTrafficUiState.Loading,
                     modifier = Modifier
                         .size(48.dp)
                         .clip(CircleShape)
                         .background(colors.cardSurfaceVariant)
-                        .testTag("refresh_maps_traffic_button")
+                        .testTag("refresh_open_traffic_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Refresh,
-                        contentDescription = "Refresh Google Maps Live Traffic",
+                        contentDescription = "Refresh Open-Source Traffic",
                         tint = colors.brandPrimary,
                         modifier = Modifier.size(18.dp)
                     )
                 }
             }
 
-            when {
-                state is MapsTrafficUiState.Loading -> {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.accentContainer.copy(alpha = 0.55f))
-                            .padding(12.dp)
-                            .testTag("maps_traffic_loading_row"),
-                        verticalAlignment = Alignment.CenterVertically
+            if (state is OpenTrafficUiState.Loading && effectiveReport == null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(colors.accentContainer.copy(alpha = 0.55f))
+                        .padding(12.dp)
+                        .testTag("open_traffic_loading_row"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    CircularProgressIndicator(
+                        color = colors.brandPrimary,
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.5.dp
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Text(
+                        text = "Analyzing OpenStreetMap & OSRM traffic flow...",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = colors.onAccentContainer
+                    )
+                }
+            } else if (effectiveReport != null) {
+                val levelBadgeBg = when (effectiveReport.overallLevel) {
+                    TrafficLevel.CLEAR -> colors.deliveredBg
+                    TrafficLevel.MODERATE -> colors.warningBg
+                    TrafficLevel.BUSY, TrafficLevel.SEVERE -> colors.dangerBg
+                }
+                val levelBadgeFg = when (effectiveReport.overallLevel) {
+                    TrafficLevel.CLEAR -> colors.deliveredAccent
+                    TrafficLevel.MODERATE -> colors.warningText
+                    TrafficLevel.BUSY, TrafficLevel.SEVERE -> colors.dangerText
+                }
+                val levelLabel = when (effectiveReport.overallLevel) {
+                    TrafficLevel.CLEAR -> "Clear"
+                    TrafficLevel.MODERATE -> "Moderate"
+                    TrafficLevel.BUSY -> "Busy"
+                    TrafficLevel.SEVERE -> "Very Busy"
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = levelBadgeBg
                     ) {
-                        CircularProgressIndicator(
-                            color = colors.brandPrimary,
-                            modifier = Modifier.size(18.dp),
-                            strokeWidth = 2.5.dp
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = "Checking Google Maps for live traffic, roadworks & events...",
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = colors.onAccentContainer
+                            text = "Flow: $levelLabel",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = levelBadgeFg,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("open_traffic_level_badge")
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = if (effectiveReport.estimatedDelayMinutes > 0) colors.warningBg else colors.deliveredBg
+                    ) {
+                        Text(
+                            text = if (effectiveReport.estimatedDelayMinutes > 0) {
+                                "+${effectiveReport.estimatedDelayMinutes} min est."
+                            } else {
+                                "On schedule"
+                            },
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (effectiveReport.estimatedDelayMinutes > 0) colors.warningText else colors.deliveredAccent,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("open_traffic_delay_badge")
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = colors.cardSurfaceVariant
+                    ) {
+                        Text(
+                            text = effectiveReport.sourceLabel,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = colors.textMuted,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
 
-                state is MapsTrafficUiState.Error -> {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("maps_traffic_error_box"),
-                        shape = RoundedCornerShape(10.dp),
-                        color = colors.dangerBg,
-                        border = BorderStroke(1.dp, colors.dangerBorder)
+                if (effectiveReport.trafficSummary.isNotBlank()) {
+                    Text(
+                        text = effectiveReport.trafficSummary,
+                        fontSize = 12.5.sp,
+                        color = colors.textPrimary,
+                        lineHeight = 17.sp,
+                        modifier = Modifier.testTag("open_traffic_summary_text")
+                    )
+                }
+
+                val hasRoadworks = effectiveReport.osmFeatures.isNotEmpty()
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (hasRoadworks) colors.warningBg else colors.cardSurfaceVariant
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.Top
                     ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Warning,
-                                    contentDescription = "Traffic Lookup Error",
-                                    tint = colors.dangerAccent,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = state.message,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.dangerText
-                                )
-                            }
-                            OutlinedButton(
-                                onClick = onRefresh,
-                                shape = RoundedCornerShape(8.dp),
-                                border = BorderStroke(1.dp, colors.dangerAccent),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("retry_maps_traffic_button")
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Refresh,
-                                    contentDescription = null,
-                                    tint = colors.dangerAccent,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Retry Live Traffic Check",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.dangerAccent
-                                )
-                            }
+                        Icon(
+                            imageVector = Icons.Default.Construction,
+                            contentDescription = "Roadworks",
+                            tint = if (hasRoadworks) colors.warningAccent else colors.textMuted,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "OpenStreetMap Roadworks & Closures",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (hasRoadworks) colors.warningText else colors.textPrimary
+                            )
+                            Text(
+                                text = effectiveReport.roadworksSummary,
+                                fontSize = 11.5.sp,
+                                color = if (hasRoadworks) colors.warningText else colors.textMuted
+                            )
                         }
                     }
                 }
 
-                effectiveReport != null -> {
-                    val levelBadgeBg = when (effectiveReport.overallLevel) {
-                        TrafficLevel.CLEAR -> colors.deliveredBg
-                        TrafficLevel.MODERATE -> colors.warningBg
-                        TrafficLevel.BUSY, TrafficLevel.SEVERE -> colors.dangerBg
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.cardSurfaceVariant
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.Top
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Event,
+                            contentDescription = "Corridor Junctions",
+                            tint = colors.brandPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Junctions & Road Profile",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Text(
+                                text = effectiveReport.bottlenecksSummary,
+                                fontSize = 11.5.sp,
+                                color = colors.textMuted
+                            )
+                        }
                     }
-                    val levelBadgeFg = when (effectiveReport.overallLevel) {
-                        TrafficLevel.CLEAR -> colors.deliveredAccent
-                        TrafficLevel.MODERATE -> colors.warningText
-                        TrafficLevel.BUSY, TrafficLevel.SEVERE -> colors.dangerText
-                    }
-                    val levelLabel = when (effectiveReport.overallLevel) {
-                        TrafficLevel.CLEAR -> "Clear"
-                        TrafficLevel.MODERATE -> "Moderate"
-                        TrafficLevel.BUSY -> "Busy"
-                        TrafficLevel.SEVERE -> "Very Busy"
-                    }
+                }
 
+                if (effectiveReport.affectedRoads.isNotEmpty() || effectiveReport.delayAdvice.isNotBlank()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        if (effectiveReport.affectedRoads.isNotEmpty()) {
+                            Text(
+                                text = "Busier roads: ${effectiveReport.affectedRoads.joinToString(", ")}",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textMuted
+                            )
+                        }
+                        if (effectiveReport.delayAdvice.isNotBlank()) {
+                            Text(
+                                text = "Driver note: ${effectiveReport.delayAdvice}",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = colors.brandPrimary
+                            )
+                        }
+                    }
+                }
+
+                if (effectiveReport.osmFeatures.isNotEmpty()) {
                     FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = levelBadgeBg
-                        ) {
-                            Text(
-                                text = "Flow: $levelLabel",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = levelBadgeFg,
-                                modifier = Modifier
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .testTag("maps_traffic_level_badge")
-                            )
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (effectiveReport.estimatedDelayMinutes > 0) colors.warningBg else colors.deliveredBg
-                        ) {
-                            Text(
-                                text = if (effectiveReport.estimatedDelayMinutes > 0) {
-                                    "+${effectiveReport.estimatedDelayMinutes} min delay"
-                                } else {
-                                    "On schedule"
-                                },
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (effectiveReport.estimatedDelayMinutes > 0) colors.warningText else colors.deliveredAccent,
-                                modifier = Modifier
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    .testTag("maps_traffic_delay_badge")
-                            )
-                        }
-
-                        if (effectiveReport.updatedAtLabel.isNotBlank()) {
+                        effectiveReport.osmFeatures.take(4).forEach { feature ->
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = colors.cardSurfaceVariant
+                                color = colors.accentContainer,
+                                border = BorderStroke(1.dp, colors.borderSubtle)
                             ) {
-                                Text(
-                                    text = "Updated ${effectiveReport.updatedAtLabel}",
-                                    fontSize = 10.5.sp,
-                                    color = colors.textMuted,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                        }
-                    }
-
-                    if (effectiveReport.trafficSummary.isNotBlank()) {
-                        Text(
-                            text = effectiveReport.trafficSummary,
-                            fontSize = 12.5.sp,
-                            color = colors.textPrimary,
-                            lineHeight = 17.sp,
-                            modifier = Modifier.testTag("maps_traffic_summary_text")
-                        )
-                    }
-
-                    // Roadworks Callout
-                    val hasRoadworks = !effectiveReport.roadworksSummary.equals("None reported", ignoreCase = true)
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (hasRoadworks) colors.warningBg else colors.cardSurfaceVariant
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Construction,
-                                contentDescription = "Roadworks",
-                                tint = if (hasRoadworks) colors.warningAccent else colors.textMuted,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Roadworks & Closures",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (hasRoadworks) colors.warningText else colors.textPrimary
-                                )
-                                Text(
-                                    text = effectiveReport.roadworksSummary,
-                                    fontSize = 11.5.sp,
-                                    color = if (hasRoadworks) colors.warningText else colors.textMuted
-                                )
-                            }
-                        }
-                    }
-
-                    // Events & Incidents Callout
-                    val hasEvents = !effectiveReport.eventsIncidentsSummary.equals("None reported", ignoreCase = true)
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        color = if (hasEvents) colors.dangerBg else colors.cardSurfaceVariant
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(10.dp),
-                            verticalAlignment = Alignment.Top
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Event,
-                                contentDescription = "Events and Incidents",
-                                tint = if (hasEvents) colors.dangerAccent else colors.textMuted,
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Events & Incidents",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (hasEvents) colors.dangerText else colors.textPrimary
-                                )
-                                Text(
-                                    text = effectiveReport.eventsIncidentsSummary,
-                                    fontSize = 11.5.sp,
-                                    color = if (hasEvents) colors.dangerText else colors.textMuted
-                                )
-                            }
-                        }
-                    }
-
-                    if (effectiveReport.affectedRoads.isNotEmpty() || effectiveReport.delayAdvice.isNotBlank()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            if (effectiveReport.affectedRoads.isNotEmpty()) {
-                                Text(
-                                    text = "Affected roads: ${effectiveReport.affectedRoads.joinToString(", ")}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = colors.textMuted
-                                )
-                            }
-                            if (effectiveReport.delayAdvice.isNotBlank()) {
-                                Text(
-                                    text = "Driver note: ${effectiveReport.delayAdvice}",
-                                    fontSize = 11.5.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.brandPrimary
-                                )
-                            }
-                        }
-                    }
-
-                    if (effectiveReport.groundedPlaces.isNotEmpty()) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(
-                                    imageVector = Icons.Default.Public,
-                                    contentDescription = null,
-                                    tint = colors.textMuted,
-                                    modifier = Modifier.size(13.dp)
-                                )
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text(
-                                    text = "Grounded by Google Maps",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textMuted
-                                )
-                            }
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                effectiveReport.groundedPlaces.take(5).forEach { place ->
-                                    val canOpen = !place.uri.isNullOrBlank()
-                                    Surface(
-                                        shape = RoundedCornerShape(8.dp),
-                                        color = colors.accentContainer,
-                                        border = BorderStroke(1.dp, colors.borderSubtle),
-                                        modifier = Modifier
-                                            .defaultMinSize(minHeight = 48.dp)
-                                            .then(
-                                                if (canOpen) {
-                                                    Modifier.clickable { onOpenPlaceUri(place.uri!!) }
-                                                } else Modifier
-                                            )
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.LocationOn,
-                                                contentDescription = null,
-                                                tint = colors.onAccentContainer,
-                                                modifier = Modifier.size(14.dp)
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = place.title,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.onAccentContainer
-                                            )
-                                            if (canOpen) {
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Icon(
-                                                    imageVector = Icons.Default.OpenInNew,
-                                                    contentDescription = "Open in Google Maps",
-                                                    tint = colors.onAccentContainer,
-                                                    modifier = Modifier.size(12.dp)
-                                                )
-                                            }
-                                        }
-                                    }
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Public,
+                                        contentDescription = null,
+                                        tint = colors.onAccentContainer,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = feature.title,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onAccentContainer
+                                    )
                                 }
                             }
                         }
                     }
                 }
-
-                else -> {
-                    Text(
-                        text = "Tap Refresh to query Google Maps for live traffic, roadworks, events and delays along this route.",
-                        fontSize = 12.sp,
-                        color = colors.textMuted
-                    )
-                }
+            } else {
+                Text(
+                    text = "OpenStreetMap & OSRM traffic summary will appear automatically once stops are pinned.",
+                    fontSize = 12.sp,
+                    color = colors.textMuted
+                )
             }
         }
     }

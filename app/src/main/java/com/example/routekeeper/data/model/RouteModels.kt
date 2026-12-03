@@ -80,22 +80,23 @@ data class TrafficRouteSegment(
 )
 
 @Serializable
-data class GoogleMapsGroundedPlace(
+data class OsmCorridorFeature(
     val title: String,
-    val uri: String? = null,
-    val placeId: String? = null
+    val kind: String, // e.g. "Roadworks", "Traffic Signal", "Junction"
+    val roadName: String? = null
 )
 
 @Serializable
-data class GoogleMapsTrafficReport(
-    val overallLevel: TrafficLevel = TrafficLevel.MODERATE,
+data class OpenTrafficReport(
+    val overallLevel: TrafficLevel = TrafficLevel.CLEAR,
     val estimatedDelayMinutes: Int = 0,
     val trafficSummary: String = "",
-    val roadworksSummary: String = "None reported",
-    val eventsIncidentsSummary: String = "None reported",
+    val roadworksSummary: String = "No OSM roadworks tagged along corridor",
+    val bottlenecksSummary: String = "No major delays detected",
     val delayAdvice: String = "",
     val affectedRoads: List<String> = emptyList(),
-    val groundedPlaces: List<GoogleMapsGroundedPlace> = emptyList(),
+    val osmFeatures: List<OsmCorridorFeature> = emptyList(),
+    val sourceLabel: String = "OpenStreetMap + OSRM",
     val updatedAtLabel: String = "",
     val routeModeLabel: String = ""
 )
@@ -146,7 +147,8 @@ data class DeliveryStop(
     val estimatedArrival: String? = null,
     val estimatedDeparture: String? = null,
     val windowStatus: String? = null, // "on-time", "early", "late", "flexible"
-    val notes: String = ""
+    val notes: String = "",
+    val isRolledOrder: Boolean = false
 )
 
 @Serializable
@@ -167,11 +169,13 @@ data class RouteDraft(
     val createdAt: String,
     val stops: List<DeliveryStop> = emptyList(),
     val baseFastestOrderIds: List<String> = emptyList(),
+    val startStop: DeliveryStop? = null,
+    val endStop: DeliveryStop? = null,
     val path: List<Coordinate> = emptyList(),
     val routeSteps: List<RouteStep> = emptyList(),
     val trafficSegments: List<TrafficRouteSegment> = emptyList(),
     val trafficSummary: String? = null,
-    val mapsTrafficReport: GoogleMapsTrafficReport? = null,
+    val openTrafficReport: OpenTrafficReport? = null,
     val routingMode: RoutingMode = RoutingMode.NOT_PLANNED,
     val distanceMeters: Double = 0.0,
     val durationSeconds: Double = 0.0,
@@ -201,11 +205,13 @@ data class SavedRoute(
     val createdAt: String,
     val savedAt: String,
     val stops: List<DeliveryStop> = emptyList(),
+    val startStop: DeliveryStop? = null,
+    val endStop: DeliveryStop? = null,
     val path: List<Coordinate> = emptyList(),
     val routeSteps: List<RouteStep> = emptyList(),
     val trafficSegments: List<TrafficRouteSegment> = emptyList(),
     val trafficSummary: String? = null,
-    val mapsTrafficReport: GoogleMapsTrafficReport? = null,
+    val openTrafficReport: OpenTrafficReport? = null,
     val routingMode: RoutingMode = RoutingMode.NOT_PLANNED,
     val distanceMeters: Double = 0.0,
     val durationSeconds: Double = 0.0,
@@ -247,6 +253,7 @@ data class MapPreferences(
 data class VideoExportSettings(
     val durationSeconds: Int = 15,
     val aspectRatio: String = "9:16", // "9:16", "16:9", "1:1"
+    val resolution: String = "1080p", // "720p", "1080p", "2.5k", "4K"
     val cameraMode: String = "dynamic-follow", // "dynamic-follow", "overview"
     val videoSource: String = "actual", // "actual" = Actual Driven GPS + Speed, "planned" = Planned Route
     val showSpeedTelemetry: Boolean = true,

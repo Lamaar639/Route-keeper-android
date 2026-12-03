@@ -115,7 +115,7 @@ import com.example.routekeeper.data.model.TrafficRouteSegment
 import com.example.routekeeper.data.service.OsmTileLoader
 import com.example.routekeeper.data.service.RoutingService
 import com.example.routekeeper.ui.theme.RouteTheme
-import com.example.routekeeper.ui.viewmodel.MapsTrafficUiState
+import com.example.routekeeper.ui.viewmodel.OpenTrafficUiState
 import kotlinx.coroutines.launch
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -125,7 +125,7 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-// Google Maps standard road traffic palette
+// Open-source OpenStreetMap & OSRM road traffic palette
 private val TrafficClearGreen = Color(0xFF16A34A)
 private val TrafficModerateAmber = Color(0xFFF59E0B)
 private val TrafficBusyLightRed = Color(0xFFEF4444)
@@ -160,13 +160,13 @@ fun InteractiveRouteMapCard(
     selectedStopId: String?,
     focusRequestToken: Int,
     lowDetailMap: Boolean = false,
-    mapsTrafficState: MapsTrafficUiState = MapsTrafficUiState.Idle,
+    openTrafficState: OpenTrafficUiState = OpenTrafficUiState.Idle,
     onSelectStop: (DeliveryStop?) -> Unit,
     onOpenStopDetail: (DeliveryStop) -> Unit,
     onNavigateStop: (DeliveryStop) -> Unit,
     onToggleDelivered: (DeliveryStop) -> Unit,
     onRetryRoadRoute: () -> Unit = {},
-    onRefreshMapsTraffic: () -> Unit = {}
+    onRefreshOpenTraffic: () -> Unit = {}
 ) {
     var isFullscreen by remember { mutableStateOf(false) }
     var showTurnByTurnSteps by remember(routeId) { mutableStateOf(false) }
@@ -331,15 +331,15 @@ fun InteractiveRouteMapCard(
             )
         }
 
-        // Google Maps Traffic Color Scheme Legend & Road Navigation Summary Card
+        // Open-Source OSM + OSRM Traffic Color Legend & Road Navigation Summary Card
         TrafficLegendSummaryCard(
             routingMode = routingMode,
             trafficSummary = trafficSummary,
             isFetchingRoadRoute = isFetchingRoadRoute,
             trafficSegments = trafficSegments,
-            mapsTrafficState = mapsTrafficState,
+            openTrafficState = openTrafficState,
             onRetryRoadRoute = onRetryRoadRoute,
-            onRefreshMapsTraffic = onRefreshMapsTraffic
+            onRefreshOpenTraffic = onRefreshOpenTraffic
         )
 
         // Expandable Estimated Turn-by-Turn Navigation & Segment Traffic Details
@@ -451,9 +451,9 @@ private fun TrafficLegendSummaryCard(
     trafficSummary: String?,
     isFetchingRoadRoute: Boolean,
     trafficSegments: List<TrafficRouteSegment>,
-    mapsTrafficState: MapsTrafficUiState = MapsTrafficUiState.Idle,
+    openTrafficState: OpenTrafficUiState = OpenTrafficUiState.Idle,
     onRetryRoadRoute: () -> Unit,
-    onRefreshMapsTraffic: () -> Unit = {}
+    onRefreshOpenTraffic: () -> Unit = {}
 ) {
     val colors = RouteTheme.colors
     Card(
@@ -557,21 +557,23 @@ private fun TrafficLegendSummaryCard(
                 }
             }
 
-            // Live Google Maps Traffic / Roadworks Status Strip inside Map Legend
-            if (mapsTrafficState !is MapsTrafficUiState.Idle) {
+            // Open-Source OpenStreetMap + OSRM Corridor Status Strip inside Map Legend
+            if (openTrafficState !is OpenTrafficUiState.Idle) {
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("map_legend_google_maps_status"),
+                        .testTag("map_legend_open_traffic_status"),
                     shape = RoundedCornerShape(8.dp),
-                    color = when (mapsTrafficState) {
-                        is MapsTrafficUiState.Error -> colors.dangerBg
-                        is MapsTrafficUiState.Loading -> colors.accentContainer.copy(alpha = 0.6f)
-                        is MapsTrafficUiState.Success -> {
-                            if (mapsTrafficState.report.estimatedDelayMinutes > 0) colors.warningBg
-                            else colors.deliveredBg
+                    color = when (openTrafficState) {
+                        is OpenTrafficUiState.Loading -> colors.accentContainer.copy(alpha = 0.6f)
+                        is OpenTrafficUiState.Ready -> {
+                            if (openTrafficState.report.estimatedDelayMinutes > 0 || openTrafficState.report.osmFeatures.isNotEmpty()) {
+                                colors.warningBg
+                            } else {
+                                colors.deliveredBg
+                            }
                         }
-                        MapsTrafficUiState.Idle -> colors.cardSurfaceVariant
+                        OpenTrafficUiState.Idle -> colors.cardSurfaceVariant
                     }
                 ) {
                     Row(
@@ -581,37 +583,41 @@ private fun TrafficLegendSummaryCard(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val statusText = when (mapsTrafficState) {
-                            is MapsTrafficUiState.Loading -> "Checking Google Maps live traffic & roadworks..."
-                            is MapsTrafficUiState.Error -> "Google Maps check error: ${mapsTrafficState.message}"
-                            is MapsTrafficUiState.Success -> {
-                                val r = mapsTrafficState.report
-                                val delayStr = if (r.estimatedDelayMinutes > 0) "+${r.estimatedDelayMinutes}m delay" else "Clear"
-                                val rwTag = if (!r.roadworksSummary.equals("None reported", ignoreCase = true)) {
-                                    " · Roadworks"
+                        val statusText = when (openTrafficState) {
+                            is OpenTrafficUiState.Loading -> "Checking OpenStreetMap & OSRM road flow..."
+                            is OpenTrafficUiState.Ready -> {
+                                val r = openTrafficState.report
+                                val delayStr = if (r.estimatedDelayMinutes > 0) "+${r.estimatedDelayMinutes}m est." else "Clear"
+                                val rwTag = if (r.osmFeatures.isNotEmpty()) {
+                                    " · ${r.osmFeatures.size} OSM roadworks"
                                 } else ""
-                                "Google Maps Live: $delayStr$rwTag (Updated ${r.updatedAtLabel})"
+                                "${r.sourceLabel}: $delayStr$rwTag (Updated ${r.updatedAtLabel})"
                             }
-                            MapsTrafficUiState.Idle -> ""
+                            OpenTrafficUiState.Idle -> ""
                         }
                         Text(
                             text = statusText,
                             fontSize = 10.5.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = when (mapsTrafficState) {
-                                is MapsTrafficUiState.Error -> colors.dangerText
-                                is MapsTrafficUiState.Success -> if (mapsTrafficState.report.estimatedDelayMinutes > 0) colors.warningText else colors.deliveredAccent
+                            color = when (openTrafficState) {
+                                is OpenTrafficUiState.Ready -> {
+                                    if (openTrafficState.report.estimatedDelayMinutes > 0 || openTrafficState.report.osmFeatures.isNotEmpty()) {
+                                        colors.warningText
+                                    } else {
+                                        colors.deliveredAccent
+                                    }
+                                }
                                 else -> colors.onAccentContainer
                             },
                             modifier = Modifier.weight(1f)
                         )
-                        if (mapsTrafficState !is MapsTrafficUiState.Loading) {
+                        if (openTrafficState !is OpenTrafficUiState.Loading) {
                             Spacer(modifier = Modifier.width(4.dp))
                             Box(
                                 modifier = Modifier
                                     .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
                                     .clip(RoundedCornerShape(8.dp))
-                                    .clickable { onRefreshMapsTraffic() }
+                                    .clickable { onRefreshOpenTraffic() }
                                     .padding(horizontal = 8.dp),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -627,7 +633,7 @@ private fun TrafficLegendSummaryCard(
                 }
             }
 
-            // Google Maps Traffic Color Key
+            // Road Traffic Color Key
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
