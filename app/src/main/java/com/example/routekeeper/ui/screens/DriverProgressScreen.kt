@@ -301,6 +301,9 @@ fun DriverProgressScreen(
                 plannedPath = summary.plannedPath,
                 actualTrack = summary.actualTrack,
                 activeNavigatingStopId = summary.activeNavigatingStopId,
+                startStop = summary.startStop,
+                endStop = summary.endStop,
+                waitStops = summary.waitStops,
                 isRecordingGps = summary.isRecordingGps,
                 mapTitle = "ACTUAL ROUTE DRIVEN VS PLANNED",
                 modifier = Modifier

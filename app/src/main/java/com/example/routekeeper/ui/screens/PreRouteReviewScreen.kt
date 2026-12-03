@@ -90,11 +90,14 @@ fun PreRouteReviewScreen(
     val draft by viewModel.activeDraft.collectAsState()
     val isOptimizing by viewModel.isOptimizing.collectAsState()
     val optimizingStep by viewModel.optimizingStep.collectAsState()
+    val isBackgroundGeocoding by viewModel.isBackgroundGeocoding.collectAsState()
+    val backgroundGeocodeProgress by viewModel.backgroundGeocodeProgress.collectAsState()
     val colors = RouteTheme.colors
 
     var departureTime by remember { mutableStateOf(draft?.departureStartTime ?: "09:00") }
     var dwellMinutes by remember { mutableDoubleStateOf(draft?.defaultDwellMinutes ?: 6.5) }
-    var restStopCount by remember { mutableIntStateOf(draft?.restStopCount ?: 2) }
+    val preferences by viewModel.preferences.collectAsState()
+    var restStopCount by remember { mutableIntStateOf(draft?.restStopCount ?: preferences.defaultRestStopCount) }
     var showExactTimePicker by remember { mutableStateOf(false) }
     var showAddDeliveryModal by remember { mutableStateOf(false) }
     var showStartEndModal by remember { mutableStateOf<Boolean?>(null) }
@@ -223,6 +226,39 @@ fun PreRouteReviewScreen(
                         style = MaterialTheme.typography.bodyMedium,
                         color = colors.textMuted
                     )
+                }
+            }
+        }
+
+        if (isBackgroundGeocoding) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pre_route_background_geocode_banner"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = colors.accentContainer),
+                    border = BorderStroke(1.dp, colors.brandPrimary.copy(alpha = 0.25f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            color = colors.brandPrimary,
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = backgroundGeocodeProgress ?: "Locating remaining stops in background...",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = colors.onAccentContainer
+                        )
+                    }
                 }
             }
         }
@@ -464,11 +500,16 @@ fun PreRouteReviewScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(listOf(1, 2, 3, 4)) { count ->
+                        items(listOf(0, 1, 2, 3, 4)) { count ->
                             FilterChip(
                                 selected = restStopCount == count,
                                 onClick = { restStopCount = count },
-                                label = { Text("$count Rest Stop${if (count > 1) "s" else ""}", fontSize = 12.sp) },
+                                label = {
+                                    Text(
+                                        text = if (count == 0) "None" else "$count Rest Stop${if (count > 1) "s" else ""}",
+                                        fontSize = 12.sp
+                                    )
+                                },
                                 colors = FilterChipDefaults.filterChipColors(
                                     selectedContainerColor = colors.brandPrimary,
                                     selectedLabelColor = colors.onBrandPrimary

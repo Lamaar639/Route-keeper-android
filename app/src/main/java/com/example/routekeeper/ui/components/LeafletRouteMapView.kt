@@ -1,7 +1,11 @@
 package com.example.routekeeper.ui.components
 
 import android.annotation.SuppressLint
-import android.graphics.Bitmap
+import android.graphics.Color as AndroidColor
+import android.graphics.drawable.ColorDrawable
+import android.os.Handler
+import android.os.Looper
+import android.view.MotionEvent
 import android.view.ViewGroup
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -17,12 +21,13 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -31,12 +36,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CenterFocusStrong
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Fullscreen
-import androidx.compose.material.icons.filled.FullscreenExit
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Navigation
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -48,15 +49,19 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,28 +69,34 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import com.example.routekeeper.data.model.Coordinate
 import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.model.GpsBreadcrumb
+import com.example.routekeeper.data.model.QuietWaitStop
+import com.example.routekeeper.data.model.TrafficLevel
+import com.example.routekeeper.data.model.TrafficRouteSegment
 import com.example.routekeeper.ui.theme.RouteTheme
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * High-performance Leaflet.js interactive map component rendered via an optimized Android WebView.
- * Loads OpenStreetMap tiles and automatically initializes and renders:
- * - Delivery stop pins with sequence / paperwork drop badges and delivered checkmarks
- * - Current driver location (van / pulsing beacon)
- * - Planned road navigation path polyline
- * - Actual GPS driven breadcrumbs colored by driving speed telemetry
- * - Auto-fit bounds and Leaflet size invalidation to guarantee the map never renders blank.
+ * Inlines bundled Leaflet CSS/JS from assets so initialization is immediate and offline-safe,
+ * sets a compliant User-Agent for OpenStreetMap tiles with automatic CartoDB failover,
+ * and uses ResizeObserver + invalidateSize(true) so the map never renders blank.
  */
 @Composable
 fun LeafletRouteMapView(
     stops: List<DeliveryStop>,
     plannedPath: List<Coordinate> = emptyList(),
+    trafficSegments: List<TrafficRouteSegment> = emptyList(),
     actualTrack: List<GpsBreadcrumb> = emptyList(),
     activeNavigatingStopId: String? = null,
+    selectedStopId: String? = null,
+    startStop: DeliveryStop? = null,
+    endStop: DeliveryStop? = null,
+    waitStops: List<QuietWaitStop> = emptyList(),
     isRecordingGps: Boolean = false,
     mapTitle: String = "LIVE LEAFLET ROUTE MAP",
     modifier: Modifier = Modifier,
@@ -146,7 +157,7 @@ fun LeafletRouteMapView(
                     IconButton(
                         onClick = { isFullscreen = true },
                         modifier = Modifier
-                            .size(36.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
                             .background(colors.cardSurfaceVariant)
                             .testTag("leaflet_fullscreen_toggle_button")
@@ -161,7 +172,7 @@ fun LeafletRouteMapView(
                 }
             }
 
-            // Embedded Map Container
+            // Embedded Map Container (unmounted while fullscreen dialog is active to avoid dual-WebView compositor issues)
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -170,15 +181,22 @@ fun LeafletRouteMapView(
                     .background(colors.canvasBg)
                     .border(1.dp, colors.borderSubtle, RoundedCornerShape(12.dp))
             ) {
-                LeafletWebViewViewport(
-                    stops = stops,
-                    plannedPath = plannedPath,
-                    actualTrack = actualTrack,
-                    activeNavigatingStopId = activeNavigatingStopId,
-                    isRecordingGps = isRecordingGps,
-                    isDarkTheme = colors.isDark,
-                    onSelectStop = onSelectStop
-                )
+                if (!isFullscreen) {
+                    LeafletWebViewViewport(
+                        stops = stops,
+                        plannedPath = plannedPath,
+                        trafficSegments = trafficSegments,
+                        actualTrack = actualTrack,
+                        activeNavigatingStopId = activeNavigatingStopId,
+                        selectedStopId = selectedStopId,
+                        startStop = startStop,
+                        endStop = endStop,
+                        waitStops = waitStops,
+                        isRecordingGps = isRecordingGps,
+                        isDarkTheme = colors.isDark,
+                        onSelectStop = onSelectStop
+                    )
+                }
             }
         }
     }
@@ -186,8 +204,19 @@ fun LeafletRouteMapView(
     if (isFullscreen) {
         Dialog(
             onDismissRequest = { isFullscreen = false },
-            properties = DialogProperties(usePlatformDefaultWidth = false)
+            properties = DialogProperties(
+                usePlatformDefaultWidth = false,
+                decorFitsSystemWindows = false
+            )
         ) {
+            val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+            SideEffect {
+                dialogWindow?.let { win ->
+                    win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                    win.setBackgroundDrawable(ColorDrawable(AndroidColor.TRANSPARENT))
+                    win.setDimAmount(0f)
+                }
+            }
             Surface(
                 modifier = Modifier
                     .fillMaxSize()
@@ -198,10 +227,16 @@ fun LeafletRouteMapView(
                     LeafletWebViewViewport(
                         stops = stops,
                         plannedPath = plannedPath,
+                        trafficSegments = trafficSegments,
                         actualTrack = actualTrack,
                         activeNavigatingStopId = activeNavigatingStopId,
+                        selectedStopId = selectedStopId,
+                        startStop = startStop,
+                        endStop = endStop,
+                        waitStops = waitStops,
                         isRecordingGps = isRecordingGps,
                         isDarkTheme = colors.isDark,
+                        modifier = Modifier.fillMaxSize(),
                         onSelectStop = { stop ->
                             isFullscreen = false
                             onSelectStop(stop)
@@ -213,6 +248,7 @@ fun LeafletRouteMapView(
                         onClick = { isFullscreen = false },
                         modifier = Modifier
                             .align(Alignment.TopEnd)
+                            .statusBarsPadding()
                             .padding(16.dp)
                             .size(48.dp)
                             .clip(CircleShape)
@@ -238,8 +274,13 @@ fun LeafletRouteMapView(
 fun LeafletWebViewViewport(
     stops: List<DeliveryStop>,
     plannedPath: List<Coordinate>,
+    trafficSegments: List<TrafficRouteSegment> = emptyList(),
     actualTrack: List<GpsBreadcrumb>,
     activeNavigatingStopId: String?,
+    selectedStopId: String? = null,
+    startStop: DeliveryStop? = null,
+    endStop: DeliveryStop? = null,
+    waitStops: List<QuietWaitStop> = emptyList(),
     isRecordingGps: Boolean,
     isDarkTheme: Boolean,
     modifier: Modifier = Modifier,
@@ -249,32 +290,62 @@ fun LeafletWebViewViewport(
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var isMapLoaded by remember { mutableStateOf(false) }
 
-    // Generate JSON payload representing current driver and delivery coordinates
-    val (stopsJson, driverJson, plannedPathJson, trackJson) = remember(
+    val latestStops by rememberUpdatedState(stops)
+    val latestOnSelectStop by rememberUpdatedState(onSelectStop)
+
+    val (leafletCss, leafletJs) = remember {
+        val css = runCatching {
+            context.assets.open("leaflet/leaflet.css").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        val js = runCatching {
+            context.assets.open("leaflet/leaflet.js").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        css to js
+    }
+
+    // Generate JSON payload representing current driver, depot, layby, and delivery coordinates
+    val payload = remember(
         stops,
         plannedPath,
+        trafficSegments,
         actualTrack,
         activeNavigatingStopId,
+        selectedStopId,
+        startStop,
+        endStop,
+        waitStops,
         isRecordingGps
     ) {
         buildLeafletJsonPayload(
             stops = stops,
             plannedPath = plannedPath,
+            trafficSegments = trafficSegments,
             actualTrack = actualTrack,
             activeNavigatingStopId = activeNavigatingStopId,
+            selectedStopId = selectedStopId,
+            startStop = startStop,
+            endStop = endStop,
+            waitStops = waitStops,
             isRecordingGps = isRecordingGps
         )
     }
 
-    val initialHtml = remember(isDarkTheme) {
-        buildLeafletHtmlTemplate(isDark = isDarkTheme)
+    val initialHtml = remember(isDarkTheme, leafletCss, leafletJs) {
+        buildLeafletHtmlTemplate(
+            isDark = isDarkTheme,
+            inlineLeafletCss = leafletCss,
+            inlineLeafletJs = leafletJs
+        )
     }
 
     // Push dynamic updates to the Leaflet map instance without reloading the HTML page
-    LaunchedEffect(isMapLoaded, stopsJson, driverJson, plannedPathJson, trackJson) {
+    LaunchedEffect(
+        isMapLoaded,
+        payload
+    ) {
         if (isMapLoaded) {
             webViewRef?.let { wv ->
-                val js = "if (window.updateMapData) { window.updateMapData($stopsJson, $driverJson, $plannedPathJson, $trackJson); }"
+                val js = "if (window.updateMapData) { window.updateMapData(${payload.stopsJson}, ${payload.driverJson}, ${payload.plannedPathJson}, ${payload.trackJson}, ${payload.depotsJson}, ${payload.trafficJson}, ${payload.waitStopsJson}); }"
                 wv.evaluateJavascript(js, null)
             }
         }
@@ -287,7 +358,17 @@ fun LeafletWebViewViewport(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onSizeChanged {
+                if (isMapLoaded && it.width > 0 && it.height > 0) {
+                    webViewRef?.evaluateJavascript("if (window.map) { window.map.invalidateSize(true); }", null)
+                }
+            }
+    ) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { ctx ->
@@ -296,23 +377,34 @@ fun LeafletWebViewViewport(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
+                    setBackgroundColor(if (isDarkTheme) AndroidColor.parseColor("#111827") else AndroidColor.parseColor("#F8FAFC"))
+                    setOnTouchListener { v, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                            }
+                        }
+                        false
+                    }
                     settings.apply {
                         javaScriptEnabled = true
                         domStorageEnabled = true
-                        loadWithOverviewMode = true
-                        useWideViewPort = true
                         allowFileAccess = true
                         allowContentAccess = true
                         mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                         cacheMode = WebSettings.LOAD_DEFAULT
+                        // Compliant non-webview User-Agent so OpenStreetMap & Carto tile servers accept requests
+                        userAgentString = "RouteKeeper-Android/1.0 (+https://routekeeper.app)"
                     }
                     webChromeClient = WebChromeClient()
                     webViewClient = object : WebViewClient() {
                         override fun onPageFinished(view: WebView?, url: String?) {
                             super.onPageFinished(view, url)
                             isMapLoaded = true
-                            // Trigger initial map data injection and size invalidation
-                            val js = "if (window.initLeafletMap) { window.initLeafletMap($stopsJson, $driverJson, $plannedPathJson, $trackJson); }"
+                            val js = "if (window.initLeafletMap) { window.initLeafletMap(${payload.stopsJson}, ${payload.driverJson}, ${payload.plannedPathJson}, ${payload.trackJson}, ${payload.depotsJson}, ${payload.trafficJson}, ${payload.waitStopsJson}); }"
                             view?.evaluateJavascript(js, null)
                         }
 
@@ -321,21 +413,21 @@ fun LeafletWebViewViewport(
                         }
                     }
 
-                    // Expose safe JS Interface for stop selection clicks
+                    // Expose safe JS Interface for stop selection clicks using latest state
                     addJavascriptInterface(object {
                         @android.webkit.JavascriptInterface
                         fun onStopClicked(stopId: String) {
-                            val target = stops.find { it.id == stopId }
-                            if (target != null) {
-                                viewTreeObserver?.let {
-                                    post { onSelectStop(target) }
+                            mainHandler.post {
+                                val target = latestStops.find { it.id == stopId }
+                                if (target != null) {
+                                    latestOnSelectStop(target)
                                 }
                             }
                         }
                     }, "AndroidBridge")
 
                     loadDataWithBaseURL(
-                        "https://routekeeper.local/",
+                        "https://routekeeper.app/",
                         initialHtml,
                         "text/html",
                         "UTF-8",
@@ -380,6 +472,7 @@ fun LeafletWebViewViewport(
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
                 .padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -426,7 +519,7 @@ private fun FloatingMapButton(
 ) {
     Surface(
         onClick = onClick,
-        modifier = Modifier.size(38.dp),
+        modifier = Modifier.size(40.dp),
         shape = CircleShape,
         color = Color(0xFF1E293B).copy(alpha = 0.92f),
         border = BorderStroke(1.dp, Color(0xFF475569)),
@@ -443,13 +536,28 @@ private fun FloatingMapButton(
     }
 }
 
+internal data class LeafletPayload(
+    val stopsJson: String,
+    val driverJson: String,
+    val plannedPathJson: String,
+    val trackJson: String,
+    val depotsJson: String,
+    val trafficJson: String,
+    val waitStopsJson: String
+)
+
 internal fun buildLeafletJsonPayload(
     stops: List<DeliveryStop>,
     plannedPath: List<Coordinate>,
+    trafficSegments: List<TrafficRouteSegment> = emptyList(),
     actualTrack: List<GpsBreadcrumb>,
     activeNavigatingStopId: String?,
+    selectedStopId: String? = null,
+    startStop: DeliveryStop? = null,
+    endStop: DeliveryStop? = null,
+    waitStops: List<QuietWaitStop> = emptyList(),
     isRecordingGps: Boolean
-): Array<String> {
+): LeafletPayload {
     val stopsArray = JSONArray()
     stops.forEachIndexed { idx, st ->
         if (st.latitude != null && st.longitude != null) {
@@ -464,10 +572,30 @@ internal fun buildLeafletJsonPayload(
             obj.put("dropNum", st.dropNumber ?: "")
             obj.put("orderId", st.orderId ?: "")
             obj.put("isNavigating", st.id == activeNavigatingStopId)
+            obj.put("isSelected", st.id == selectedStopId)
+            obj.put("isRolledOrder", st.isRolledOrder)
             val timeStr = st.timeWindow?.let { "${it.startTime}-${it.endTime}" } ?: ""
             obj.put("timeSlot", timeStr)
             stopsArray.put(obj)
         }
+    }
+
+    val depotsObj = JSONObject()
+    if (startStop != null && startStop.latitude != null && startStop.longitude != null) {
+        val sObj = JSONObject()
+        sObj.put("name", startStop.name.ifBlank { "Start Depot" })
+        sObj.put("address", startStop.address)
+        sObj.put("lat", startStop.latitude)
+        sObj.put("lon", startStop.longitude)
+        depotsObj.put("start", sObj)
+    }
+    if (endStop != null && endStop.latitude != null && endStop.longitude != null) {
+        val eObj = JSONObject()
+        eObj.put("name", endStop.name.ifBlank { "Return Depot" })
+        eObj.put("address", endStop.address)
+        eObj.put("lat", endStop.latitude)
+        eObj.put("lon", endStop.longitude)
+        depotsObj.put("end", eObj)
     }
 
     val driverObj = JSONObject()
@@ -481,10 +609,11 @@ internal fun buildLeafletJsonPayload(
         driverObj.put("isRecording", isRecordingGps)
         driverObj.put("hasDriver", true)
     } else {
-        val firstStop = stops.firstOrNull { it.latitude != null && it.longitude != null }
-        if (firstStop != null) {
-            driverObj.put("lat", firstStop.latitude)
-            driverObj.put("lon", firstStop.longitude)
+        val firstCoord = startStop?.takeIf { it.latitude != null && it.longitude != null }
+            ?: stops.firstOrNull { it.latitude != null && it.longitude != null }
+        if (firstCoord != null) {
+            driverObj.put("lat", firstCoord.latitude)
+            driverObj.put("lon", firstCoord.longitude)
             driverObj.put("speedMph", 0f)
             driverObj.put("speedLimitMph", 30f)
             driverObj.put("isSpeeding", false)
@@ -504,12 +633,43 @@ internal fun buildLeafletJsonPayload(
             pathArray.put(pt)
         }
     } else {
-        stops.filter { it.latitude != null && it.longitude != null }.forEach { st ->
-            val pt = JSONArray()
-            pt.put(st.latitude!!)
-            pt.put(st.longitude!!)
-            pathArray.put(pt)
+        if (startStop?.latitude != null && startStop.longitude != null) {
+            pathArray.put(JSONArray().apply {
+                put(startStop.latitude)
+                put(startStop.longitude)
+            })
         }
+        stops.filter { it.latitude != null && it.longitude != null }.forEach { st ->
+            pathArray.put(JSONArray().apply {
+                put(st.latitude!!)
+                put(st.longitude!!)
+            })
+        }
+        if (endStop?.latitude != null && endStop.longitude != null) {
+            pathArray.put(JSONArray().apply {
+                put(endStop.latitude)
+                put(endStop.longitude)
+            })
+        }
+    }
+
+    val trafficArray = JSONArray()
+    trafficSegments.forEach { seg ->
+        val obj = JSONObject()
+        obj.put("sLat", seg.startLat)
+        obj.put("sLon", seg.startLon)
+        obj.put("eLat", seg.endLat)
+        obj.put("eLon", seg.endLon)
+        obj.put(
+            "color",
+            when (seg.trafficLevel) {
+                TrafficLevel.CLEAR -> "#16A34A"
+                TrafficLevel.MODERATE -> "#F59E0B"
+                TrafficLevel.BUSY -> "#EF4444"
+                TrafficLevel.SEVERE -> "#8B0000"
+            }
+        )
+        trafficArray.put(obj)
     }
 
     val trackArray = JSONArray()
@@ -523,19 +683,59 @@ internal fun buildLeafletJsonPayload(
         trackArray.put(obj)
     }
 
-    return arrayOf(
-        stopsArray.toString(),
-        driverObj.toString(),
-        pathArray.toString(),
-        trackArray.toString()
+    val waitStopsArray = JSONArray()
+    waitStops.forEachIndexed { idx, w ->
+        val obj = JSONObject()
+        obj.put("id", w.id)
+        obj.put("name", w.name)
+        obj.put("address", w.address)
+        obj.put("lat", w.latitude)
+        obj.put("lon", w.longitude)
+        obj.put("timeLabel", "${w.suggestedArrivalTime}-${w.departureTime}")
+        obj.put("durationMin", w.waitDurationMinutes)
+        obj.put("reason", w.reason)
+        obj.put("badge", "L${idx + 1}")
+        waitStopsArray.put(obj)
+    }
+
+    return LeafletPayload(
+        stopsJson = stopsArray.toString(),
+        driverJson = driverObj.toString(),
+        plannedPathJson = pathArray.toString(),
+        trackJson = trackArray.toString(),
+        depotsJson = depotsObj.toString(),
+        trafficJson = trafficArray.toString(),
+        waitStopsJson = waitStopsArray.toString()
     )
 }
 
-internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
+internal fun buildLeafletHtmlTemplate(
+    isDark: Boolean,
+    inlineLeafletCss: String = "",
+    inlineLeafletJs: String = ""
+): String {
     val bgColor = if (isDark) "#111827" else "#F8FAFC"
     val popupBg = if (isDark) "#1F2937" else "#FFFFFF"
     val popupText = if (isDark) "#F9FAFB" else "#111827"
     val popupMuted = if (isDark) "#9CA3AF" else "#4B5563"
+
+    val cssBlock = if (inlineLeafletCss.isNotBlank()) {
+        "<style>\n$inlineLeafletCss\n</style>"
+    } else {
+        """<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />"""
+    }
+
+    val jsBlock = if (inlineLeafletJs.isNotBlank()) {
+        "<script>\n$inlineLeafletJs\n</script>"
+    } else {
+        """<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>"""
+    }
+
+    val fallbackCartoUrl = if (isDark) {
+        "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+    } else {
+        "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
+    }
 
     return """
 <!DOCTYPE html>
@@ -543,9 +743,7 @@ internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
 <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-    <!-- Local Asset Leaflet CSS with unpkg fallback -->
-    <link rel="stylesheet" href="file:///android_asset/leaflet/leaflet.css" />
-    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    $cssBlock
     <style>
         html, body {
             margin: 0;
@@ -586,6 +784,10 @@ internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
         .stop-pending {
             background: linear-gradient(135deg, #1E453B, #285C4F);
         }
+        .stop-rolled {
+            background: linear-gradient(135deg, #B45309, #F59E0B);
+            border-color: #FEF3C7;
+        }
         .stop-delivered {
             background: linear-gradient(135deg, #059669, #10B981);
         }
@@ -593,6 +795,43 @@ internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
             background: linear-gradient(135deg, #1D4ED8, #3B82F6);
             border-color: #93C5FD;
             animation: pulse-nav 1.6s infinite;
+        }
+        .stop-selected {
+            box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.55), 0 3px 8px rgba(0,0,0,0.6);
+            transform: scale(1.16);
+        }
+        .depot-pin {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 8px;
+            color: #ffffff;
+            font-weight: 900;
+            font-size: 11px;
+            width: 28px;
+            height: 28px;
+            border: 2px solid #ffffff;
+            box-shadow: 0 3px 8px rgba(0,0,0,0.5);
+        }
+        .depot-start {
+            background: linear-gradient(135deg, #0F766E, #14B8A6);
+        }
+        .depot-end {
+            background: linear-gradient(135deg, #4338CA, #6366F1);
+        }
+        .layby-pin {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border-radius: 8px;
+            background: linear-gradient(135deg, #B45309, #D97706);
+            color: #ffffff;
+            font-weight: 900;
+            font-size: 11px;
+            width: 26px;
+            height: 26px;
+            border: 2px solid #FEF3C7;
+            box-shadow: 0 3px 8px rgba(0,0,0,0.45);
         }
         @keyframes pulse-nav {
             0% { box-shadow: 0 0 0 0 rgba(59, 130, 246, 0.7); }
@@ -650,27 +889,68 @@ internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
             border-radius: 6px;
             background: #E8F5B8;
             color: #1E453B;
+            margin-right: 4px;
+        }
+        .popup-rolled {
+            display: inline-block;
+            font-size: 10px;
+            font-weight: 800;
+            padding: 2px 7px;
+            border-radius: 6px;
+            background: #FEF3C7;
+            color: #92400E;
         }
     </style>
 </head>
 <body>
     <div id="map"></div>
 
-    <!-- Local Asset Leaflet JS with unpkg fallback -->
-    <script src="file:///android_asset/leaflet/leaflet.js"></script>
-    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    $jsBlock
 
     <script>
         var map = null;
+        var baseTileLayer = null;
+        var tileErrorCount = 0;
+        var usingFallbackTiles = false;
         var markersGroup = null;
+        var depotGroup = null;
+        var laybyGroup = null;
         var plannedPolyline = null;
+        var trafficGroup = null;
         var trackGroup = null;
         var driverMarker = null;
         var routeBounds = null;
+        var hasAutoFitted = false;
 
-        function initLeafletMap(stops, driver, plannedPath, track) {
+        function attachTileLayerWithFailover() {
+            if (!map) return;
+            if (baseTileLayer) {
+                map.removeLayer(baseTileLayer);
+            }
+            var osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                maxZoom: 19,
+                crossOrigin: true,
+                attribution: '&copy; OpenStreetMap'
+            });
+            osmLayer.on('tileerror', function() {
+                tileErrorCount++;
+                if (!usingFallbackTiles && tileErrorCount >= 2) {
+                    usingFallbackTiles = true;
+                    map.removeLayer(osmLayer);
+                    baseTileLayer = L.tileLayer('$fallbackCartoUrl', {
+                        maxZoom: 19,
+                        subdomains: 'abcd',
+                        crossOrigin: true,
+                        attribution: '&copy; OpenStreetMap &copy; CARTO'
+                    }).addTo(map);
+                }
+            });
+            baseTileLayer = osmLayer.addTo(map);
+        }
+
+        function initLeafletMap(stops, driver, plannedPath, track, depots, trafficSegs, waitStops) {
             if (typeof L === 'undefined') {
-                setTimeout(function() { initLeafletMap(stops, driver, plannedPath, track); }, 200);
+                setTimeout(function() { initLeafletMap(stops, driver, plannedPath, track, depots, trafficSegs, waitStops); }, 150);
                 return;
             }
 
@@ -680,22 +960,28 @@ internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
                     attributionControl: false
                 });
 
-                // Standard OpenStreetMap street tiles
-                L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                    maxZoom: 19,
-                    attribution: '&copy; OpenStreetMap'
-                }).addTo(map);
+                attachTileLayerWithFailover();
 
+                trafficGroup = L.layerGroup().addTo(map);
+                depotGroup = L.layerGroup().addTo(map);
+                laybyGroup = L.layerGroup().addTo(map);
                 markersGroup = L.layerGroup().addTo(map);
                 trackGroup = L.layerGroup().addTo(map);
 
-                // Leaflet attribution in bottom-left
                 L.control.attribution({ position: 'bottomleft', prefix: 'Leaflet · OpenStreetMap' }).addTo(map);
+
+                if (typeof ResizeObserver !== 'undefined') {
+                    var ro = new ResizeObserver(function() {
+                        if (map) {
+                            map.invalidateSize(true);
+                        }
+                    });
+                    ro.observe(document.getElementById('map'));
+                }
             }
 
-            updateMapData(stops, driver, plannedPath, track);
+            updateMapData(stops, driver, plannedPath, track, depots, trafficSegs, waitStops);
 
-            // Double invalidation to prevent blank/grey canvas during view expansion
             setTimeout(function() {
                 if (map) {
                     map.invalidateSize(true);
@@ -703,26 +989,149 @@ internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
                         map.fitBounds(routeBounds, { padding: [35, 35], maxZoom: 16 });
                     }
                 }
-            }, 180);
+            }, 150);
             setTimeout(function() {
                 if (map) { map.invalidateSize(true); }
-            }, 600);
+            }, 550);
         }
 
-        function updateMapData(stops, driver, plannedPath, track) {
+        function updateMapData(stops, driver, plannedPath, track, depots, trafficSegs, waitStops) {
             if (!map || typeof L === 'undefined') return;
 
             var allLatLngs = [];
 
-            // 1. Render Delivery Stop Markers
+            // 1. Render Start / End Depot Markers
+            if (depotGroup) depotGroup.clearLayers();
+            if (depots) {
+                if (depots.start && depots.start.lat && depots.start.lon) {
+                    var sPt = L.latLng(depots.start.lat, depots.start.lon);
+                    allLatLngs.push(sPt);
+                    var sIcon = L.divIcon({
+                        className: 'depot-pin-wrapper',
+                        html: '<div class="depot-pin depot-start">S</div>',
+                        iconSize: [28, 28],
+                        iconAnchor: [14, 14]
+                    });
+                    var sMarker = L.marker(sPt, { icon: sIcon, zIndexOffset: 300 });
+                    sMarker.bindPopup('<div class="popup-card"><div class="popup-title">Start: ' + (depots.start.name || 'Depot') + '</div><div class="popup-addr">' + (depots.start.address || '') + '</div></div>');
+                    depotGroup.addLayer(sMarker);
+                }
+                if (depots.end && depots.end.lat && depots.end.lon) {
+                    var ePt = L.latLng(depots.end.lat, depots.end.lon);
+                    allLatLngs.push(ePt);
+                    var eIcon = L.divIcon({
+                        className: 'depot-pin-wrapper',
+                        html: '<div class="depot-pin depot-end">E</div>',
+                        iconSize: [28, 28],
+                        iconAnchor: [14, 14]
+                    });
+                    var eMarker = L.marker(ePt, { icon: eIcon, zIndexOffset: 300 });
+                    eMarker.bindPopup('<div class="popup-card"><div class="popup-title">End: ' + (depots.end.name || 'Return') + '</div><div class="popup-addr">' + (depots.end.address || '') + '</div></div>');
+                    depotGroup.addLayer(eMarker);
+                }
+            }
+
+            // 1b. Render Quiet Layby / Rest Break Markers
+            if (laybyGroup) laybyGroup.clearLayers();
+            if (waitStops && waitStops.length > 0) {
+                waitStops.forEach(function(w) {
+                    if (w.lat && w.lon) {
+                        var wPt = L.latLng(w.lat, w.lon);
+                        allLatLngs.push(wPt);
+                        var wIcon = L.divIcon({
+                            className: 'layby-pin-wrapper',
+                            html: '<div class="layby-pin">☕</div>',
+                            iconSize: [26, 26],
+                            iconAnchor: [13, 13]
+                        });
+                        var wMarker = L.marker(wPt, { icon: wIcon, zIndexOffset: 350 });
+                        wMarker.bindPopup(
+                            '<div class="popup-card">' +
+                            '<div class="popup-title" style="color:#D97706;">☕ ' + (w.name || 'Quiet Layby') + '</div>' +
+                            '<div class="popup-addr">' + (w.address || '') + '<br/>' + (w.reason || '') + '</div>' +
+                            '<span class="popup-rolled">' + (w.timeLabel || '') + ' (' + (w.durationMin || 15) + ' min)</span>' +
+                            '</div>'
+                        );
+                        laybyGroup.addLayer(wMarker);
+                    }
+                });
+            }
+
+            // 2. Render Planned Road Route or Traffic-Colored Road Segments
+            if (plannedPolyline) {
+                map.removeLayer(plannedPolyline);
+                plannedPolyline = null;
+            }
+            if (trafficGroup) trafficGroup.clearLayers();
+
+            if (trafficSegs && trafficSegs.length > 0) {
+                trafficSegs.forEach(function(seg) {
+                    var p1 = L.latLng(seg.sLat, seg.sLon);
+                    var p2 = L.latLng(seg.eLat, seg.eLon);
+                    allLatLngs.push(p1);
+                    allLatLngs.push(p2);
+                    var casing = L.polyline([p1, p2], { color: '#FFFFFF', weight: 7, opacity: 0.85 });
+                    var road = L.polyline([p1, p2], { color: seg.color || '#16A34A', weight: 4.5, opacity: 0.95 });
+                    trafficGroup.addLayer(casing);
+                    trafficGroup.addLayer(road);
+                });
+            } else if (plannedPath && plannedPath.length >= 2) {
+                var polyPoints = [];
+                plannedPath.forEach(function(p) {
+                    var pt = L.latLng(p[0], p[1]);
+                    polyPoints.push(pt);
+                    allLatLngs.push(pt);
+                });
+                plannedPolyline = L.polyline(polyPoints, {
+                    color: '#2563EB',
+                    weight: 4.5,
+                    opacity: 0.84,
+                    dashArray: '8, 8'
+                }).addTo(map);
+            }
+
+            // 3. Render Actual Driven GPS Track (colored by speed)
+            if (trackGroup) trackGroup.clearLayers();
+            if (track && track.length >= 2) {
+                for (var i = 0; i < track.length - 1; i++) {
+                    var a = track[i];
+                    var b = track[i+1];
+                    var segSpeed = Math.max(a.speed || 0, b.speed || 0);
+                    var segLimit = Math.max(a.limit || 30, b.limit || 30);
+                    var segColor = '#10B981';
+                    if (a.speeding || b.speeding || segSpeed > segLimit) {
+                        segColor = '#EF4444';
+                    } else if (segSpeed >= segLimit * 0.85) {
+                        segColor = '#F59E0B';
+                    }
+                    var segLine = L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {
+                        color: segColor,
+                        weight: 5,
+                        opacity: 0.95
+                    });
+                    trackGroup.addLayer(segLine);
+                    allLatLngs.push(L.latLng(a.lat, a.lon));
+                }
+            }
+
+            // 4. Render Delivery Stop Markers
             if (markersGroup) markersGroup.clearLayers();
+            var selectedStopLatLng = null;
             if (stops && stops.length > 0) {
                 stops.forEach(function(s) {
                     if (s.lat && s.lon) {
                         var latLng = L.latLng(s.lat, s.lon);
                         allLatLngs.push(latLng);
+                        if (s.isSelected) {
+                            selectedStopLatLng = latLng;
+                        }
 
-                        var pinClass = s.delivered ? 'stop-delivered' : (s.isNavigating ? 'stop-navigating' : 'stop-pending');
+                        var pinClass = s.delivered
+                            ? 'stop-delivered'
+                            : (s.isNavigating ? 'stop-navigating' : (s.isRolledOrder ? 'stop-rolled' : 'stop-pending'));
+                        if (s.isSelected) {
+                            pinClass += ' stop-selected';
+                        }
                         var badgeText = s.delivered ? '✓' : (s.dropNum ? s.dropNum : s.stopNum);
 
                         var icon = L.divIcon({
@@ -732,10 +1141,11 @@ internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
                             iconAnchor: [13, 13]
                         });
 
-                        var marker = L.marker(latLng, { icon: icon });
+                        var marker = L.marker(latLng, { icon: icon, zIndexOffset: s.isSelected ? 700 : 400 });
                         var popupContent = '<div class="popup-card">' +
                             '<div class="popup-title">#' + s.stopNum + ' ' + (s.name || 'Customer') + (s.dropNum ? ' (Drop #' + s.dropNum + ')' : '') + '</div>' +
                             '<div class="popup-addr">' + (s.address || '') + '</div>' +
+                            (s.isRolledOrder ? '<span class="popup-rolled">ROLLED ORDER</span>' : '') +
                             (s.timeSlot ? '<span class="popup-pill">' + s.timeSlot + '</span>' : '') +
                             '</div>';
 
@@ -750,51 +1160,7 @@ internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
                 });
             }
 
-            // 2. Render Planned Road Navigation Route
-            if (plannedPolyline) {
-                map.removeLayer(plannedPolyline);
-                plannedPolyline = null;
-            }
-            if (plannedPath && plannedPath.length >= 2) {
-                var polyPoints = [];
-                plannedPath.forEach(function(p) {
-                    var pt = L.latLng(p[0], p[1]);
-                    polyPoints.push(pt);
-                    allLatLngs.push(pt);
-                });
-                plannedPolyline = L.polyline(polyPoints, {
-                    color: '#2563EB',
-                    weight: 4.5,
-                    opacity: 0.82,
-                    dashArray: '8, 8'
-                }).addTo(map);
-            }
-
-            // 3. Render Actual Driven GPS Track (colored by speed)
-            if (trackGroup) trackGroup.clearLayers();
-            if (track && track.length >= 2) {
-                for (var i = 0; i < track.length - 1; i++) {
-                    var a = track[i];
-                    var b = track[i+1];
-                    var segSpeed = Math.max(a.speed || 0, b.speed || 0);
-                    var segLimit = Math.max(a.limit || 30, b.limit || 30);
-                    var segColor = '#10B981'; // Green (clear)
-                    if (a.speeding || b.speeding || segSpeed > segLimit) {
-                        segColor = '#EF4444'; // Red (speeding)
-                    } else if (segSpeed >= segLimit * 0.85) {
-                        segColor = '#F59E0B'; // Amber (fast)
-                    }
-                    var segLine = L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {
-                        color: segColor,
-                        weight: 5,
-                        opacity: 0.95
-                    });
-                    trackGroup.addLayer(segLine);
-                    allLatLngs.push(L.latLng(a.lat, a.lon));
-                }
-            }
-
-            // 4. Render Live Driver Location Van
+            // 5. Render Live Driver Location Van
             if (driverMarker) {
                 map.removeLayer(driverMarker);
                 driverMarker = null;
@@ -812,19 +1178,24 @@ internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
                 driverMarker.bindPopup('<div class="popup-card"><div class="popup-title">🚚 Driver Live Location</div><div class="popup-addr">GPS Speed: ' + Math.round(driver.speedMph || 0) + ' mph</div></div>');
             }
 
-            // 5. Fit bounds to contain all stops and driver position
+            // 6. Fit bounds on first load or when focus shifts to selected stop
             if (allLatLngs.length > 0) {
                 routeBounds = L.latLngBounds(allLatLngs);
-                if (routeBounds.isValid()) {
+                if (selectedStopLatLng) {
+                    map.setView(selectedStopLatLng, Math.max(map.getZoom() || 15, 15));
+                } else if (!hasAutoFitted && routeBounds.isValid()) {
+                    hasAutoFitted = true;
                     map.fitBounds(routeBounds, { padding: [35, 35], maxZoom: 16 });
                 }
-            } else {
+            } else if (!hasAutoFitted) {
+                hasAutoFitted = true;
                 map.setView([51.5074, -0.1278], 12);
             }
         }
 
         function fitAllRouteBounds() {
             if (map && routeBounds && routeBounds.isValid()) {
+                map.invalidateSize(true);
                 map.fitBounds(routeBounds, { padding: [35, 35], maxZoom: 16 });
             }
         }
@@ -838,11 +1209,9 @@ internal fun buildLeafletHtmlTemplate(isDark: Boolean): String {
             }
         }
 
-        window.onload = function() {
-            setTimeout(function() {
-                if (map) map.invalidateSize(true);
-            }, 300);
-        };
+        window.addEventListener('resize', function() {
+            if (map) map.invalidateSize(true);
+        });
     </script>
 </body>
 </html>

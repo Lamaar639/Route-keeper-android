@@ -458,14 +458,18 @@ private class VideoFramePainter(
         strokeCap = Paint.Cap.ROUND
     }
 
+    private val scale = min(width, height) / 720f
+    private val logicalW = width / scale
+    private val logicalH = height / scale
+
     private val hasBottomOverlay = settings.showSpeedTelemetry || settings.showSpeedometer
     private val hasFooterBar = settings.showScrubBar || settings.showWatermark
 
     private val hudBottom = if (settings.showCockpitHud) 120f else 20f
-    private val panelBottom = height - (if (hasFooterBar) 48f else 20f)
+    private val panelBottom = logicalH - (if (hasFooterBar) 48f else 20f)
     private val panelHeight = when {
-        settings.showSpeedometer && settings.showSpeedTelemetry -> if (height <= 740) 204f else 238f
-        settings.showSpeedTelemetry -> if (height <= 740) 160f else 188f
+        settings.showSpeedometer && settings.showSpeedTelemetry -> if (logicalH <= 740f) 204f else 238f
+        settings.showSpeedTelemetry -> if (logicalH <= 740f) 160f else 188f
         settings.showSpeedometer -> 108f
         else -> 0f
     }
@@ -473,25 +477,27 @@ private class VideoFramePainter(
 
     private val mapTop = hudBottom + 16f
     private val mapBottom = max(mapTop + 140f, if (hasBottomOverlay) panelTop - 16f else panelBottom - 8f)
-    private val mapLeft = width * 0.05f
-    private val mapRight = width * 0.95f
+    private val mapLeft = logicalW * 0.05f
+    private val mapRight = logicalW * 0.95f
 
     private val peakTrackLimit = if (track.isNotEmpty()) max(track.maxOf { it.speedLimitMph }, speedLimitMph) else speedLimitMph
     private val maxGraphSpeed = if (track.isNotEmpty()) max(peakTrackLimit * 1.35f, track.maxOf { it.speedMph } + 5f) else peakTrackLimit * 1.35f
 
     fun drawFrame(canvas: Canvas, progress: Float) {
-        canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), bgPaint)
+        canvas.save()
+        canvas.scale(scale, scale)
+        canvas.drawRect(0f, 0f, logicalW, logicalH, bgPaint)
 
         // Subtle street grid
         val step = 72f
         var gx = 0f
-        while (gx < width) {
-            canvas.drawLine(gx, 0f, gx, height.toFloat(), gridPaint)
+        while (gx < logicalW) {
+            canvas.drawLine(gx, 0f, gx, logicalH, gridPaint)
             gx += step
         }
         var gy = 0f
-        while (gy < height) {
-            canvas.drawLine(0f, gy, width.toFloat(), gy, gridPaint)
+        while (gy < logicalH) {
+            canvas.drawLine(0f, gy, logicalW, gy, gridPaint)
             gy += step
         }
 
@@ -598,7 +604,11 @@ private class VideoFramePainter(
             stops.forEachIndexed { idx, stop ->
                 if (stop.latitude != null && stop.longitude != null) {
                     val (sx, sy) = toScreen(stop.latitude, stop.longitude)
-                    pinPaint.color = if (stop.delivered) Color.parseColor("#10B981") else Color.parseColor("#1E453B")
+                    pinPaint.color = when {
+                        stop.delivered -> Color.parseColor("#10B981")
+                        stop.isRolledOrder -> Color.parseColor("#D97706")
+                        else -> Color.parseColor("#1E453B")
+                    }
                     canvas.drawCircle(sx, sy, 18f, pinPaint)
                     canvas.drawCircle(sx, sy, 13f, pinRingPaint)
                     canvas.drawCircle(sx, sy, 10f, pinPaint)
@@ -664,7 +674,7 @@ private class VideoFramePainter(
 
         // 5. Top Cockpit / Incident Header HUD
         if (settings.showCockpitHud) {
-            val hudRect = RectF(24f, 20f, width - 24f, hudBottom)
+            val hudRect = RectF(24f, 20f, logicalW - 24f, hudBottom)
             canvas.drawRoundRect(hudRect, 20f, 20f, hudCardPaint)
 
             mintTextPaint.textSize = 18f
@@ -679,7 +689,7 @@ private class VideoFramePainter(
             val timeText = curCrumb?.timeLabel ?: "--:--:--"
             whiteTextPaint.textSize = 22f
             whiteTextPaint.textAlign = Paint.Align.RIGHT
-            canvas.drawText(timeText, width - 46f, 84f, whiteTextPaint)
+            canvas.drawText(timeText, logicalW - 46f, 84f, whiteTextPaint)
         }
 
         // 6. Speeding Alert Banner + Speedometer + Embedded Speed Timeline Graph
@@ -687,7 +697,7 @@ private class VideoFramePainter(
             val curRoadLimitMph = curCrumb?.speedLimitMph ?: speedLimitMph
             val curRoadLabel = curCrumb?.roadName?.take(22)?.let { " · $it" } ?: ""
             val isOverLimit = curSpeedMph > curRoadLimitMph
-            val panelRect = RectF(24f, panelTop, width - 24f, panelBottom)
+            val panelRect = RectF(24f, panelTop, logicalW - 24f, panelBottom)
             canvas.drawRoundRect(panelRect, 22f, 22f, if (isOverLimit) alertCardPaint else hudCardPaint)
 
             val speedDisplay = if (useKmh) "${curSpeedKmh.roundToInt()} km/h" else "${curSpeedMph.roundToInt()} mph"
@@ -716,7 +726,7 @@ private class VideoFramePainter(
 
                 whiteTextPaint.textSize = 15f
                 whiteTextPaint.textAlign = Paint.Align.RIGHT
-                canvas.drawText("${"%.5f".format(curLat)}, ${"%.5f".format(curLon)}", width - 46f, panelTop + 42f, whiteTextPaint)
+                canvas.drawText("${"%.5f".format(curLat)}, ${"%.5f".format(curLon)}", logicalW - 46f, panelTop + 42f, whiteTextPaint)
             } else if (settings.showSpeedTelemetry) {
                 mintTextPaint.textSize = 17f
                 mintTextPaint.textAlign = Paint.Align.LEFT
@@ -724,13 +734,13 @@ private class VideoFramePainter(
 
                 whiteTextPaint.textSize = 15f
                 whiteTextPaint.textAlign = Paint.Align.RIGHT
-                canvas.drawText("${"%.5f".format(curLat)}, ${"%.5f".format(curLon)}", width - 46f, panelTop + 34f, whiteTextPaint)
+                canvas.drawText("${"%.5f".format(curLat)}, ${"%.5f".format(curLon)}", logicalW - 46f, panelTop + 34f, whiteTextPaint)
             }
 
             // Mini embedded speed timeline graph inside bottom panel
             if (settings.showSpeedTelemetry && totalPts >= 2) {
                 val gLeft = 46f
-                val gRight = width - 46f
+                val gRight = logicalW - 46f
                 val gTop = if (settings.showSpeedometer) panelTop + 92f else panelTop + 50f
                 val gBottom = panelBottom - 16f
                 val gHeight = max(32f, gBottom - gTop)
@@ -757,8 +767,8 @@ private class VideoFramePainter(
 
         // 7. Bottom Scrub Progress Bar
         if (settings.showScrubBar) {
-            val barY = height - 24f
-            val barRight = if (settings.showWatermark) width - 250f else width - 46f
+            val barY = logicalH - 24f
+            val barRight = if (settings.showWatermark) logicalW - 250f else logicalW - 46f
             canvas.drawLine(46f, barY, barRight, barY, barTrackPaint)
             canvas.drawLine(46f, barY, 46f + (barRight - 46f) * progress, barY, barFillPaint)
         }
@@ -767,7 +777,9 @@ private class VideoFramePainter(
         if (settings.showWatermark) {
             whiteTextPaint.textSize = 14f
             whiteTextPaint.textAlign = Paint.Align.RIGHT
-            canvas.drawText("RouteKeeper · Telemetry Log", width - 46f, height - 20f, whiteTextPaint)
+            canvas.drawText("RouteKeeper · Telemetry Log", logicalW - 46f, logicalH - 20f, whiteTextPaint)
         }
+
+        canvas.restore()
     }
 }

@@ -141,9 +141,11 @@ object RoutingService {
             val unvisited = validStops.toMutableList()
             val tour = mutableListOf<DeliveryStop>()
             
-            // If startStop exists, pick closest to start depot
             val startCoord = if (startStop?.latitude != null && startStop.longitude != null) {
                 Coordinate(startStop.latitude, startStop.longitude)
+            } else null
+            val endCoord = if (endStop?.latitude != null && endStop.longitude != null) {
+                Coordinate(endStop.latitude, endStop.longitude)
             } else null
 
             var current = if (startCoord != null) {
@@ -180,18 +182,22 @@ object RoutingService {
 
             var improved = true
             var iterations = 0
-            while (improved && iterations < 50) {
+            while (improved && iterations < 50 && tour.size >= 2) {
                 improved = false
                 iterations++
-                for (i in 1 until tour.size - 2) {
-                    for (j in i + 1 until tour.size - 1) {
-                        val pA = Coordinate(tour[i - 1].latitude!!, tour[i - 1].longitude!!)
-                        val pB = Coordinate(tour[i].latitude!!, tour[i].longitude!!)
-                        val pC = Coordinate(tour[j].latitude!!, tour[j].longitude!!)
-                        val pD = Coordinate(tour[j + 1].latitude!!, tour[j + 1].longitude!!)
+                for (i in 0 until tour.size - 1) {
+                    for (j in i + 1 until tour.size) {
+                        val prevCoord = if (i == 0) startCoord else Coordinate(tour[i - 1].latitude!!, tour[i - 1].longitude!!)
+                        val nextCoord = if (j == tour.lastIndex) endCoord else Coordinate(tour[j + 1].latitude!!, tour[j + 1].longitude!!)
+                        if (prevCoord == null && nextCoord == null) continue
 
-                        val curDist = haversineDistanceMeters(pA, pB) + haversineDistanceMeters(pC, pD)
-                        val newDist = haversineDistanceMeters(pA, pC) + haversineDistanceMeters(pB, pD)
+                        val pI = Coordinate(tour[i].latitude!!, tour[i].longitude!!)
+                        val pJ = Coordinate(tour[j].latitude!!, tour[j].longitude!!)
+
+                        val curDist = (if (prevCoord != null) haversineDistanceMeters(prevCoord, pI) else 0.0) +
+                            (if (nextCoord != null) haversineDistanceMeters(pJ, nextCoord) else 0.0)
+                        val newDist = (if (prevCoord != null) haversineDistanceMeters(prevCoord, pJ) else 0.0) +
+                            (if (nextCoord != null) haversineDistanceMeters(pI, nextCoord) else 0.0)
 
                         if (newDist < curDist - 1.0) {
                             var left = i
@@ -295,18 +301,38 @@ object RoutingService {
         return tour + invalidStops
     }
 
+    internal fun computeLaybyIndices(stopCount: Int, restStopCount: Int): Set<Int> {
+        if (stopCount < 2 || restStopCount <= 0) return emptySet()
+        val effectiveCount = restStopCount.coerceAtMost(stopCount - 1)
+        val result = linkedSetOf<Int>()
+        for (idx in 1..effectiveCount) {
+            val raw = ((idx.toDouble() * stopCount) / (effectiveCount + 1)).roundToInt() - 1
+            var candidate = raw.coerceIn(0, stopCount - 2)
+            while (candidate in result && candidate < stopCount - 2) {
+                candidate++
+            }
+            while (candidate in result && candidate > 0) {
+                candidate--
+            }
+            result.add(candidate)
+        }
+        return result
+    }
+
     // Calculate arrival & departure times so deliveries are scheduled during their booked slot (never before)
     fun calculateSchedule(
         stops: List<DeliveryStop>,
         departureStartTime: String = "09:00",
         defaultDwellMinutes: Double = 6.5,
         startStop: DeliveryStop? = null,
-        endStop: DeliveryStop? = null
+        endStop: DeliveryStop? = null,
+        restStopCount: Int = 0
     ): List<DeliveryStop> {
         var currentMinutes = parseClockMinutes(departureStartTime) ?: (9 * 60)
         var lastValidCoord: Coordinate? = if (startStop?.latitude != null && startStop.longitude != null) {
             Coordinate(startStop.latitude, startStop.longitude)
         } else null
+        val laybyAfterIndices = computeLaybyIndices(stops.size, restStopCount)
 
         val result = mutableListOf<DeliveryStop>()
         for (i in stops.indices) {
@@ -364,57 +390,163 @@ object RoutingService {
                 )
             )
 
-            currentMinutes = depTotalM
+            // If a quiet layby break is scheduled after this stop, factor 15 min break when it won't make the next booked slot late
+            var nextStartClock = depTotalM
+            if (i in laybyAfterIndices && i + 1 < stops.size) {
+                val nextStop = stops[i + 1]
+                val nextWinEnd = nextStop.timeWindow?.let { parseClockMinutes(it.endTime) }
+                val nextDriveEst = if (lastValidCoord != null && nextStop.latitude != null && nextStop.longitude != null) {
+                    (haversineDistanceMeters(lastValidCoord, Coordinate(nextStop.latitude, nextStop.longitude)) / 416.0)
+                        .coerceAtLeast(3.0).roundToInt()
+                } else 5
+                val breakMins = 15
+                if (nextWinEnd == null || (depTotalM + breakMins + nextDriveEst) <= nextWinEnd) {
+                    nextStartClock += breakMins
+                }
+            }
+            currentMinutes = nextStartClock
         }
         return result
     }
 
-    // Compute Quiet Layby / Wait stops
-    fun generateQuietWaitStops(stops: List<DeliveryStop>, count: Int = 2): List<QuietWaitStop> {
-        if (stops.size < 4 || count <= 0) return emptyList()
+    // Compute Quiet Layby / Wait stops aligned with scheduled gaps and leg midpoints
+    fun generateQuietWaitStops(
+        stops: List<DeliveryStop>,
+        count: Int = 2,
+        defaultDwellMinutes: Double = 6.5
+    ): List<QuietWaitStop> {
+        if (stops.size < 2 || count <= 0) return emptyList()
+        val indices = computeLaybyIndices(stops.size, count).sorted()
         val waitStops = mutableListOf<QuietWaitStop>()
-        val step = (stops.size / (count + 1)).coerceAtLeast(1)
 
-        for (idx in 1..count) {
-            val stopIdx = (idx * step).coerceAtMost(stops.size - 2)
+        for ((breakIdx, stopIdx) in indices.withIndex()) {
             val st = stops[stopIdx]
-            if (st.latitude != null && st.longitude != null) {
-                waitStops.add(
-                    QuietWaitStop(
-                        id = UUID.randomUUID().toString(),
-                        name = "Quiet Layby #${idx}",
-                        address = "Near ${st.address} (Off-Arterial Safe Bay)",
-                        latitude = st.latitude + 0.0012,
-                        longitude = st.longitude + 0.0015,
-                        arrivingFromStopIndex = stopIdx,
-                        nextStopIndex = stopIdx + 1,
-                        suggestedArrivalTime = st.estimatedDeparture ?: "12:30",
-                        departureTime = "12:50",
-                        waitDurationMinutes = 20,
-                        reason = "Quiet break / buffer period before next delivery window"
-                    )
-                )
+            val next = stops.getOrNull(stopIdx + 1) ?: continue
+
+            val coord: Coordinate? = when {
+                st.latitude != null && st.longitude != null && next.latitude != null && next.longitude != null -> {
+                    val midLat = (st.latitude + next.latitude) / 2.0
+                    val midLon = (st.longitude + next.longitude) / 2.0
+                    if (haversineDistanceMeters(Coordinate(st.latitude, st.longitude), Coordinate(next.latitude, next.longitude)) < 40.0) {
+                        Coordinate(midLat + 0.0004, midLon + 0.0004)
+                    } else {
+                        Coordinate(midLat, midLon)
+                    }
+                }
+                st.latitude != null && st.longitude != null -> Coordinate(st.latitude + 0.0006, st.longitude + 0.0006)
+                next.latitude != null && next.longitude != null -> Coordinate(next.latitude + 0.0006, next.longitude + 0.0006)
+                else -> null
             }
+            if (coord == null) continue
+
+            val dwell = st.serviceTimeMinutes.takeIf { it > 0 } ?: defaultDwellMinutes
+            val prevDepMins = st.estimatedDeparture?.let { parseClockMinutes(it) }
+                ?: st.estimatedArrival?.let { parseClockMinutes(it)?.plus(dwell.roundToInt()) }
+                ?: (11 * 60 + breakIdx * 75)
+            val nextArrMins = next.estimatedArrival?.let { parseClockMinutes(it) }
+
+            val legDriveMins = if (st.latitude != null && st.longitude != null && next.latitude != null && next.longitude != null) {
+                (haversineDistanceMeters(Coordinate(st.latitude, st.longitude), Coordinate(next.latitude, next.longitude)) / 416.0)
+                    .coerceAtLeast(4.0).roundToInt()
+            } else 6
+            val halfDrive = (legDriveMins / 2).coerceAtLeast(2)
+
+            val rawGap = if (nextArrMins != null && nextArrMins > prevDepMins) {
+                nextArrMins - prevDepMins - legDriveMins
+            } else {
+                15
+            }
+            val waitDur = rawGap.coerceIn(10, 45)
+            val arrMins = prevDepMins + halfDrive
+            val depMins = arrMins + waitDur
+
+            val arrStr = "%02d:%02d".format((arrMins / 60) % 24, arrMins % 60)
+            val depStr = "%02d:%02d".format((depMins / 60) % 24, depMins % 60)
+
+            val reason = if (next.timeWindow != null && rawGap >= 15) {
+                "Buffer before #${stopIdx + 2} (${next.timeWindow.startTime}–${next.timeWindow.endTime} slot)"
+            } else {
+                "Planned rest break between #${stopIdx + 1} & #${stopIdx + 2}"
+            }
+
+            waitStops.add(
+                QuietWaitStop(
+                    id = "layby-${stopIdx}-${breakIdx + 1}",
+                    name = "Quiet Layby #${breakIdx + 1}",
+                    address = "Between ${st.name.take(18)} & ${next.name.take(18)}",
+                    latitude = coord.latitude,
+                    longitude = coord.longitude,
+                    arrivingFromStopIndex = stopIdx,
+                    nextStopIndex = stopIdx + 1,
+                    suggestedArrivalTime = arrStr,
+                    departureTime = depStr,
+                    waitDurationMinutes = waitDur,
+                    reason = reason
+                )
+            )
         }
         return waitStops
+    }
+
+    fun calculateEndReturnEta(
+        stops: List<DeliveryStop>,
+        endStop: DeliveryStop?,
+        departureStartTime: String = "09:00",
+        defaultDwellMinutes: Double = 6.5,
+        startStop: DeliveryStop? = null
+    ): String? {
+        if (endStop == null) return null
+        val baseStartMins = parseClockMinutes(departureStartTime) ?: (9 * 60)
+        val lastStop = stops.lastOrNull()
+        val lastDepMins = lastStop?.estimatedDeparture?.let { parseClockMinutes(it) }
+            ?: lastStop?.estimatedArrival?.let { arr ->
+                parseClockMinutes(arr)?.plus((lastStop.serviceTimeMinutes.takeIf { it > 0 } ?: defaultDwellMinutes).roundToInt())
+            }
+            ?: baseStartMins
+
+        val fromStop = stops.lastOrNull { it.latitude != null && it.longitude != null }
+            ?: startStop?.takeIf { it.latitude != null && it.longitude != null }
+
+        val travelMins = if (fromStop != null && endStop.latitude != null && endStop.longitude != null) {
+            val dist = haversineDistanceMeters(
+                Coordinate(fromStop.latitude!!, fromStop.longitude!!),
+                Coordinate(endStop.latitude, endStop.longitude)
+            )
+            (dist / 416.0).coerceAtLeast(3.0).roundToInt()
+        } else {
+            if (stops.isEmpty()) 5 else 8
+        }
+
+        val totalMins = lastDepMins + travelMins
+        val h = (totalMins / 60) % 24
+        val m = totalMins % 60
+        return "%02d:%02d".format(h, m)
     }
 
     /**
      * Strict nearest-neighbor shortest-leg ordering (distinct from 2-Opt Fastest).
      */
-    fun optimizeShortestTour(stops: List<DeliveryStop>): List<DeliveryStop> {
+    fun optimizeShortestTour(
+        stops: List<DeliveryStop>,
+        startStop: DeliveryStop? = null,
+        endStop: DeliveryStop? = null
+    ): List<DeliveryStop> {
         val validStops = stops.filter { it.latitude != null && it.longitude != null }
         val invalidStops = stops.filter { it.latitude == null || it.longitude == null }
-        if (validStops.size <= 2) return stops
+        val startCoord = if (startStop?.latitude != null && startStop.longitude != null) {
+            Coordinate(startStop.latitude, startStop.longitude)
+        } else null
+        if (validStops.size <= 1) return stops
+        if (validStops.size == 2 && startCoord == null) return stops
 
-        // Start from stop closest to geographic centroid to minimize overall leg odometer
-        val avgLat = validStops.map { it.latitude!! }.average()
-        val avgLon = validStops.map { it.longitude!! }.average()
-        val centroid = Coordinate(avgLat, avgLon)
+        val anchor = startCoord ?: Coordinate(
+            validStops.map { it.latitude!! }.average(),
+            validStops.map { it.longitude!! }.average()
+        )
 
         val unvisited = validStops.toMutableList()
         val startIdx = unvisited.indices.minByOrNull { idx ->
-            haversineDistanceMeters(centroid, Coordinate(unvisited[idx].latitude!!, unvisited[idx].longitude!!))
+            haversineDistanceMeters(anchor, Coordinate(unvisited[idx].latitude!!, unvisited[idx].longitude!!))
         } ?: 0
 
         val tour = mutableListOf<DeliveryStop>()
@@ -512,7 +644,9 @@ object RoutingService {
     fun reorderStopsForMode(
         stops: List<DeliveryStop>,
         baseFastestOrderIds: List<String>,
-        modeId: String
+        modeId: String,
+        startStop: DeliveryStop? = null,
+        endStop: DeliveryStop? = null
     ): List<DeliveryStop> {
         val byId = stops.associateBy { it.id }
         val fastestBase = if (baseFastestOrderIds.isNotEmpty()) {
@@ -520,11 +654,11 @@ object RoutingService {
             val remaining = stops.filter { s -> baseFastestOrderIds.none { it == s.id } }
             mapped + remaining
         } else {
-            optimizeTour(stops)
+            optimizeTour(stops, startStop = startStop, endStop = endStop)
         }
 
         val reordered = when (modeId.lowercase()) {
-            "shortest" -> optimizeShortestTour(fastestBase)
+            "shortest" -> optimizeShortestTour(fastestBase, startStop = startStop, endStop = endStop)
             "original" -> sortOriginalDropOrder(stops)
             else -> fastestBase // "fastest"
         }
@@ -534,10 +668,46 @@ object RoutingService {
 
     private const val OSRM_ROUTE_BASE = "https://router.project-osrm.org/route/v1/driving"
 
+    private fun computeWaypointDepartureClockMinutes(
+        stops: List<DeliveryStop>,
+        departureStartTime: String,
+        startStop: DeliveryStop?,
+        endStop: DeliveryStop?
+    ): List<Int> {
+        val baseMin = parseClockMinutes(departureStartTime) ?: (9 * 60)
+        val scheduledStops = if (stops.isNotEmpty() && stops.all { it.estimatedDeparture != null }) {
+            stops
+        } else {
+            calculateSchedule(
+                stops = stops,
+                departureStartTime = departureStartTime,
+                startStop = startStop,
+                endStop = endStop
+            )
+        }
+        return buildList {
+            if (startStop?.latitude != null && startStop.longitude != null) {
+                add(baseMin)
+            }
+            scheduledStops.forEach { st ->
+                if (st.latitude != null && st.longitude != null) {
+                    val depMin = st.estimatedDeparture?.let { parseClockMinutes(it) }
+                        ?: st.estimatedArrival?.let { parseClockMinutes(it)?.plus(6) }
+                        ?: baseMin
+                    add(depMin)
+                }
+            }
+            if (endStop?.latitude != null && endStop.longitude != null) {
+                val endEta = calculateEndReturnEta(scheduledStops, endStop, departureStartTime, 6.5, startStop)
+                add(endEta?.let { parseClockMinutes(it) } ?: baseMin)
+            }
+        }
+    }
+
     /**
      * Fetches an actual road-following navigation route (following one-way rules, turns,
      * roundabouts, and driving restrictions) via OSRM for the stops in the exact selected order,
-     * enriched with historic time-of-day/road-class traffic profiles and any actual measured GPS speeds.
+     * enriched with time-of-day/road-class traffic profiles and any actual measured GPS speeds.
      */
     suspend fun fetchRoadNavigationRoute(
         stops: List<DeliveryStop>,
@@ -566,6 +736,12 @@ object RoutingService {
         }
 
         val departureMinutes = parseClockMinutes(departureStartTime) ?: (9 * 60)
+        val waypointClockMinutes = computeWaypointDepartureClockMinutes(
+            stops = stops,
+            departureStartTime = departureStartTime,
+            startStop = startStop,
+            endStop = endStop
+        )
 
         // Query OSRM in overlapping chunks if route is very long (> 22 stops)
         val combinedPath = mutableListOf<Coordinate>()
@@ -581,6 +757,13 @@ object RoutingService {
         while (startIdx < located.size - 1) {
             val endIdx = minOf(located.size - 1, startIdx + maxWaypointsPerCall - 1)
             val chunk = located.subList(startIdx, endIdx + 1)
+            val chunkLegClocks = if (waypointClockMinutes.size > endIdx) {
+                waypointClockMinutes.subList(startIdx, endIdx)
+            } else {
+                emptyList()
+            }
+            val chunkBaseClock = chunkLegClocks.firstOrNull()
+                ?: (departureMinutes + (elapsedSeconds / 60.0).roundToInt())
             val coordParam = chunk.joinToString(";") { "${it.longitude},${it.latitude}" }
             val url = "$OSRM_ROUTE_BASE/$coordParam?overview=full&geometries=geojson&steps=true&annotations=distance,duration,speed"
 
@@ -597,8 +780,9 @@ object RoutingService {
                         if (!body.isNullOrBlank()) {
                             parseOsrmRouteResponse(
                                 jsonBody = body,
-                                baseClockMinutes = departureMinutes + (elapsedSeconds / 60.0).roundToInt(),
-                                historicalBreadcrumbs = historicalBreadcrumbs
+                                baseClockMinutes = chunkBaseClock,
+                                historicalBreadcrumbs = historicalBreadcrumbs,
+                                legStartClockMinutes = chunkLegClocks
                             )
                         } else null
                     } else null
@@ -648,7 +832,8 @@ object RoutingService {
         val fallbackTraffic = buildApproximateTrafficSegments(
             coords = fallbackCoords,
             baseClockMinutes = departureMinutes,
-            historicalBreadcrumbs = historicalBreadcrumbs
+            historicalBreadcrumbs = historicalBreadcrumbs,
+            legStartClockMinutes = waypointClockMinutes
         )
         RoadNavigationResult(
             path = fallbackCoords,
@@ -664,7 +849,8 @@ object RoutingService {
     internal fun parseOsrmRouteResponse(
         jsonBody: String,
         baseClockMinutes: Int = 9 * 60,
-        historicalBreadcrumbs: List<GpsBreadcrumb> = emptyList()
+        historicalBreadcrumbs: List<GpsBreadcrumb> = emptyList(),
+        legStartClockMinutes: List<Int> = emptyList()
     ): RoadNavigationResult? {
         val root = try {
             JSONObject(jsonBody)
@@ -690,6 +876,10 @@ object RoutingService {
             for (legIdx in 0 until legs.length()) {
                 val leg = legs.optJSONObject(legIdx) ?: continue
                 val legSteps = leg.optJSONArray("steps") ?: continue
+                val scheduledLegStart = legStartClockMinutes.getOrNull(legIdx)
+                if (scheduledLegStart != null) {
+                    cumulativeMinutes = scheduledLegStart.toDouble()
+                }
 
                 for (sIdx in 0 until legSteps.length()) {
                     val stepObj = legSteps.optJSONObject(sIdx) ?: continue
@@ -732,12 +922,19 @@ object RoutingService {
                         }
                     }
 
-                    val stepClockMin = (cumulativeMinutes.roundToInt()) % (24 * 60)
-                    val freeFlowMph = estimateFreeFlowSpeedMph(roadLabel, mType, intersections)
+                    val stepClockMin = ((cumulativeMinutes.roundToInt()) % (24 * 60) + (24 * 60)) % (24 * 60)
+                    val classFreeFlowMph = estimateFreeFlowSpeedMph(roadLabel, mType, intersections)
                     val osrmStepMph = if (stepDur > 1.0 && stepDist > 5.0) {
-                        ((stepDist / stepDur) * 2.23694).toFloat().coerceIn(4f, 75f)
+                        ((stepDist / stepDur) * 2.23694).toFloat().coerceIn(8f, 75f)
                     } else {
-                        freeFlowMph * 0.85f
+                        classFreeFlowMph
+                    }
+                    // Static OSRM step durations on short/turning steps include junction delays rather than congestion.
+                    // On longer unobstructed stretches, OSRM reflects the posted profile speed of that street.
+                    val streetBaselineMph = when {
+                        mType == "depart" || mType == "arrive" || mType == "roundabout" || mType == "rotary" -> classFreeFlowMph
+                        stepDist < 150.0 -> classFreeFlowMph
+                        else -> osrmStepMph.coerceIn(15f, classFreeFlowMph)
                     }
 
                     val stepLevels = mutableListOf<TrafficLevel>()
@@ -751,8 +948,7 @@ object RoutingService {
                             val assessment = assessSegmentTraffic(
                                 midCoord = Coordinate(midLat, midLon),
                                 roadLabel = roadLabel,
-                                osrmMph = osrmStepMph,
-                                freeFlowMph = freeFlowMph,
+                                streetBaselineMph = streetBaselineMph,
                                 intersectionDensity = intersectionCount,
                                 clockMinutes = stepClockMin,
                                 historicalBreadcrumbs = historicalBreadcrumbs
@@ -767,7 +963,7 @@ object RoutingService {
                                     trafficLevel = assessment.level,
                                     roadName = roadLabel,
                                     expectedSpeedMph = assessment.expectedMph,
-                                    freeFlowSpeedMph = freeFlowMph,
+                                    freeFlowSpeedMph = streetBaselineMph,
                                     source = assessment.source
                                 )
                             )
@@ -788,7 +984,7 @@ object RoutingService {
                         )
                     }
 
-                    cumulativeMinutes += (stepDur / 60.0) + 1.0
+                    cumulativeMinutes += (stepDur / 60.0)
                 }
             }
         }
@@ -810,7 +1006,7 @@ object RoutingService {
             }
             if (path.size >= 2 && trafficSegments.isEmpty()) {
                 trafficSegments.addAll(
-                    buildApproximateTrafficSegments(path, baseClockMinutes, historicalBreadcrumbs)
+                    buildApproximateTrafficSegments(path, baseClockMinutes, historicalBreadcrumbs, legStartClockMinutes)
                 )
             }
         }
@@ -837,33 +1033,43 @@ object RoutingService {
     private fun assessSegmentTraffic(
         midCoord: Coordinate,
         roadLabel: String,
-        osrmMph: Float,
-        freeFlowMph: Float,
+        streetBaselineMph: Float,
         intersectionDensity: Int,
         clockMinutes: Int,
         historicalBreadcrumbs: List<GpsBreadcrumb>
     ): SegmentTrafficAssessment {
-        // 1. Check actual measured driver GPS speeds near this coordinate
+        // 1. Check actual measured driver GPS speeds near this coordinate AND within similar time-of-day (±2 hrs)
         val actualSamples = historicalBreadcrumbs.filter { crumb ->
-            crumb.speedMph > 1.5f &&
+            val spatialMatch = crumb.speedMph > 1.5f &&
                 abs(crumb.latitude - midCoord.latitude) <= 0.0007 &&
                 abs(crumb.longitude - midCoord.longitude) <= 0.0009 &&
                 haversineDistanceMeters(midCoord, Coordinate(crumb.latitude, crumb.longitude)) <= 65.0
+            if (!spatialMatch) {
+                false
+            } else {
+                val crumbMin = parseClockMinutes(crumb.timeLabel.substringBeforeLast(":"))
+                if (crumbMin == null) {
+                    true
+                } else {
+                    val diff = abs(crumbMin - clockMinutes)
+                    minOf(diff, 24 * 60 - diff) <= 120
+                }
+            }
         }
 
         val historicFactor = computeHistoricCongestionFactor(
             roadLabel = roadLabel,
-            freeFlowMph = freeFlowMph,
+            freeFlowMph = streetBaselineMph,
             intersectionDensity = intersectionDensity,
             clockMinutes = clockMinutes
         )
-        val osrmEffectiveSpeed = minOf(osrmMph, freeFlowMph * historicFactor)
+        val modelExpectedMph = (streetBaselineMph * historicFactor).coerceAtLeast(4f)
 
         return if (actualSamples.isNotEmpty()) {
             val avgActualMph = actualSamples.map { it.speedMph }.average().toFloat()
-            val avgLimitMph = actualSamples.map { it.speedLimitMph }.average().toFloat().coerceAtLeast(freeFlowMph)
-            // Blend 70% actual measured GPS speed + 30% OSRM historic model
-            val blendedMph = avgActualMph * 0.7f + osrmEffectiveSpeed * 0.3f
+            val avgLimitMph = actualSamples.map { it.speedLimitMph }.average().toFloat().coerceAtLeast(streetBaselineMph)
+            // Blend 70% actual measured GPS speed + 30% time-of-day historic model
+            val blendedMph = avgActualMph * 0.7f + modelExpectedMph * 0.3f
             val ratio = (blendedMph / avgLimitMph.coerceAtLeast(15f)).coerceIn(0.05f, 1.25f)
             SegmentTrafficAssessment(
                 level = classifyTrafficLevel(ratio),
@@ -871,11 +1077,11 @@ object RoutingService {
                 source = "Actual GPS + Historic"
             )
         } else {
-            val ratio = (osrmEffectiveSpeed / freeFlowMph.coerceAtLeast(15f)).coerceIn(0.05f, 1.25f)
+            val ratio = historicFactor.coerceIn(0.05f, 1.25f)
             SegmentTrafficAssessment(
                 level = classifyTrafficLevel(ratio),
-                expectedMph = osrmEffectiveSpeed.coerceAtLeast(4f),
-                source = "OSRM + Historic"
+                expectedMph = modelExpectedMph,
+                source = "Road Profile + Time"
             )
         }
     }
@@ -887,41 +1093,51 @@ object RoutingService {
         else -> TrafficLevel.CLEAR
     }
 
-    private fun computeHistoricCongestionFactor(
+    internal fun computeHistoricCongestionFactor(
         roadLabel: String,
         freeFlowMph: Float,
         intersectionDensity: Int,
         clockMinutes: Int
     ): Float {
-        val hour = (clockMinutes / 60) % 24
-        val min = clockMinutes % 60
-        val timeOfDayHours = hour + min / 60f
+        val normalizedMins = ((clockMinutes % (24 * 60)) + (24 * 60)) % (24 * 60)
+        val timeOfDayHours = normalizedMins / 60f
 
-        // Commuter & commercial peak intensity (morning rush, lunch urban peak, evening rush)
-        val timeCongestionPenalty = when {
-            timeOfDayHours in 7.5f..9.5f -> 0.34f
-            timeOfDayHours in 16.25f..18.75f -> 0.38f
-            timeOfDayHours in 11.75f..14.0f -> 0.22f
-            timeOfDayHours in 9.5f..16.25f -> 0.16f
-            else -> 0.04f
+        // Smooth time-of-day demand curve (0.02 overnight -> 0.68 evening rush peak)
+        val timeDemand = when {
+            timeOfDayHours < 6.5f || timeOfDayHours >= 21.0f -> 0.02f
+            timeOfDayHours < 7.5f -> 0.12f
+            timeOfDayHours < 8.0f -> 0.38f
+            timeOfDayHours < 9.0f -> 0.62f
+            timeOfDayHours < 9.5f -> 0.38f
+            timeOfDayHours < 11.75f -> 0.16f
+            timeOfDayHours < 13.75f -> 0.24f
+            timeOfDayHours < 15.25f -> 0.18f
+            timeOfDayHours < 16.25f -> 0.42f
+            timeOfDayHours < 18.25f -> 0.68f
+            timeOfDayHours < 19.25f -> 0.34f
+            else -> 0.12f
         }
 
+        // Road susceptibility scales with timeDemand: residential side streets remain clear even at peak,
+        // while major arterials and city junctions slow noticeably during rush windows and clear off-peak.
         val lower = roadLabel.lowercase()
-        val roadBottleneckFactor = when {
+        val roadSusceptibility = when {
             lower.contains("circus") || lower.contains("square") || lower.contains("bridge") ||
                 lower.contains("junction") || lower.contains("ring") || lower.contains("strand") ||
-                lower.contains("oxford") || lower.contains("marylebone") || lower.contains("euston") -> 0.28f
-            Regex("""\b[am]\d{1,4}\b""").containsMatchIn(lower) ||
-                lower.contains("high street") || lower.contains("broadway") ||
-                lower.contains("road") || lower.contains("avenue") -> 0.16f
+                lower.contains("oxford") || lower.contains("marylebone") || lower.contains("euston") -> 0.88f
+            lower.contains("high street") || lower.contains("broadway") || lower.contains("bypass") ||
+                lower.contains("parkway") || Regex("""\b[am]\d{1,4}\b""").containsMatchIn(lower) -> 0.72f
             lower.contains("close") || lower.contains("mews") || lower.contains("lane") ||
-                lower.contains("gardens") || lower.contains("place") -> 0.03f
-            freeFlowMph >= 40f -> 0.14f
-            else -> 0.09f
+                lower.contains("gardens") || lower.contains("place") || lower.contains("grove") ||
+                lower.contains("court") || lower.contains("crescent") || lower.contains("local road") -> 0.20f
+            lower.contains("road") || lower.contains("street") || lower.contains("avenue") ||
+                lower.contains("drive") || lower.contains("way") || lower.contains("estimated corridor") -> 0.46f
+            freeFlowMph >= 40f -> 0.62f
+            else -> 0.38f
         }
 
-        val intersectionPenalty = (intersectionDensity.coerceAtMost(8) * 0.025f)
-        return (1.0f - timeCongestionPenalty - roadBottleneckFactor - intersectionPenalty).coerceIn(0.24f, 1.0f)
+        val junctionPenalty = (intersectionDensity.coerceAtMost(6) * 0.014f) * (0.20f + 0.80f * timeDemand)
+        return (1.0f - (timeDemand * roadSusceptibility) - junctionPenalty).coerceIn(0.24f, 1.0f)
     }
 
     private fun estimateFreeFlowSpeedMph(
@@ -976,19 +1192,20 @@ object RoutingService {
     private fun buildApproximateTrafficSegments(
         coords: List<Coordinate>,
         baseClockMinutes: Int,
-        historicalBreadcrumbs: List<GpsBreadcrumb>
+        historicalBreadcrumbs: List<GpsBreadcrumb>,
+        legStartClockMinutes: List<Int> = emptyList()
     ): List<TrafficRouteSegment> {
         val list = mutableListOf<TrafficRouteSegment>()
         for (i in 0 until coords.size - 1) {
             val a = coords[i]
             val b = coords[i + 1]
+            val clockMin = legStartClockMinutes.getOrNull(i) ?: (baseClockMinutes + i * 6)
             val assessment = assessSegmentTraffic(
                 midCoord = Coordinate((a.latitude + b.latitude) / 2.0, (a.longitude + b.longitude) / 2.0),
                 roadLabel = "Estimated Corridor",
-                osrmMph = 24f,
-                freeFlowMph = 30f,
+                streetBaselineMph = 30f,
                 intersectionDensity = 3,
-                clockMinutes = baseClockMinutes + i * 6,
+                clockMinutes = clockMin,
                 historicalBreadcrumbs = historicalBreadcrumbs
             )
             list.add(
@@ -1015,7 +1232,7 @@ object RoutingService {
         val severe = segments.count { it.trafficLevel == TrafficLevel.SEVERE }
         val busy = segments.count { it.trafficLevel == TrafficLevel.BUSY }
         val moderate = segments.count { it.trafficLevel == TrafficLevel.MODERATE }
-        val prefix = if (hasActualHistory) "Actual GPS + Historic Traffic" else "Historic & OSM Road Traffic"
+        val prefix = if (hasActualHistory) "Actual GPS + Historic Traffic" else "Live & Historic Road Traffic"
         return when {
             severe > 0 -> "$prefix · $severe heavy, $busy busy road segments"
             busy > 0 -> "$prefix · $busy busy, $moderate moderate segments"

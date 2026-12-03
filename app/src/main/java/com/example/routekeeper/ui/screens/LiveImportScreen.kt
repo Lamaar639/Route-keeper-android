@@ -601,12 +601,12 @@ fun LiveImportScreen(
                                     state.phase == LiveImportPhase.COMPLETED ->
                                         "Continue to Schedule (${state.stops.size} Stops)"
                                     canContinue ->
-                                        "Continue Now ($resolvedStops/${state.stops.size} Pinned)"
+                                        "Continue · Locate in Background ($resolvedStops/${state.stops.size})"
                                     else ->
                                         "Decoding Route Sheet..."
                                 },
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 15.sp
+                                fontSize = 14.sp
                             )
                             if (canContinue) {
                                 Spacer(modifier = Modifier.width(8.dp))

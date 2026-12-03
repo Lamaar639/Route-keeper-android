@@ -225,4 +225,159 @@ class RouteRepositoryTest {
         assertTrue(archived!!.stops.all { it.delivered })
         assertEquals(1, repo.savedRoutes.value.count { it.id == "completed-${draft.id}" })
     }
+
+    @Test
+    fun `start and end depot points are preserved in path when switching route modes`() {
+        val repo = createTestRepository()
+        val startDepot = DeliveryStop(
+            id = "start-depot",
+            name = "Main Depot",
+            phone = "",
+            address = "1 Depot Way, London",
+            latitude = 51.4900,
+            longitude = -0.1400,
+            geocodeStatus = GeocodeStatus.LOCATED
+        )
+        val endDepot = DeliveryStop(
+            id = "end-depot",
+            name = "Return Hub",
+            phone = "",
+            address = "99 Return Road, London",
+            latitude = 51.5400,
+            longitude = -0.1000,
+            geocodeStatus = GeocodeStatus.LOCATED
+        )
+
+        repo.updateStartAndEndPoints(startDepot, endDepot)
+        repo.switchRouteMode("original")
+
+        val updated = repo.activeDraft.value!!
+        assertEquals("start-depot", updated.startStop?.id)
+        assertEquals("end-depot", updated.endStop?.id)
+        assertEquals(Coordinate(51.4900, -0.1400), updated.path.first())
+        assertEquals(Coordinate(51.5400, -0.1000), updated.path.last())
+    }
+
+    @Test
+    fun `adding rolled delivery order preserves rolled flag and creates manual route when none exists`() {
+        val repo = RouteRepository(context = null)
+        val manualStop = DeliveryStop(
+            id = "manual-1",
+            name = "Manual Customer",
+            phone = "",
+            address = "10 High Street",
+            latitude = 51.5100,
+            longitude = -0.1200,
+            geocodeStatus = GeocodeStatus.LOCATED,
+            timeWindow = DeliveryTimeWindow("13:00", "14:00", 1, "13:00 – 14:00"),
+            isRolledOrder = false
+        )
+        repo.addDeliveryStop(manualStop)
+        assertEquals(1, repo.activeDraft.value!!.stops.size)
+        assertFalse(repo.activeDraft.value!!.stops.first().isRolledOrder)
+
+        val rolledStop = DeliveryStop(
+            id = "rolled-1",
+            name = "Failed Previous Drop",
+            phone = "",
+            address = "22 Station Road",
+            latitude = 51.5150,
+            longitude = -0.1150,
+            geocodeStatus = GeocodeStatus.LOCATED,
+            isRolledOrder = true
+        )
+        repo.addDeliveryStop(rolledStop)
+
+        val stops = repo.activeDraft.value!!.stops
+        assertEquals(2, stops.size)
+        assertTrue(stops.last().isRolledOrder)
+        assertEquals("2", stops.last().dropNumber)
+    }
+
+    @Test
+    fun `start and end points stay integrated when adding removing drops or changing departure time`() {
+        val repo = createTestRepository()
+        val startDepot = DeliveryStop(
+            id = "start-depot",
+            name = "Start Hub",
+            phone = "",
+            address = "1 Start Rd",
+            latitude = 51.4950,
+            longitude = -0.1350,
+            geocodeStatus = GeocodeStatus.LOCATED
+        )
+        val endDepot = DeliveryStop(
+            id = "end-depot",
+            name = "End Hub",
+            phone = "",
+            address = "99 End Rd",
+            latitude = 51.5350,
+            longitude = -0.1050,
+            geocodeStatus = GeocodeStatus.LOCATED
+        )
+
+        repo.updateStartPoint(startDepot)
+        repo.updateEndPoint(endDepot)
+        repo.updateDraftDepartureTime("08:30")
+
+        val added = DeliveryStop(
+            id = "rolled-drop",
+            name = "Added Customer",
+            phone = "",
+            address = "50 Middle St",
+            latitude = 51.5150,
+            longitude = -0.1200,
+            geocodeStatus = GeocodeStatus.LOCATED,
+            isRolledOrder = true
+        )
+        repo.addDeliveryStop(added)
+
+        val afterAdd = repo.activeDraft.value!!
+        assertEquals("08:30", afterAdd.departureStartTime)
+        assertEquals("start-depot", afterAdd.startStop?.id)
+        assertEquals("end-depot", afterAdd.endStop?.id)
+        assertEquals(Coordinate(51.4950, -0.1350), afterAdd.path.first())
+        assertEquals(Coordinate(51.5350, -0.1050), afterAdd.path.last())
+        assertEquals(4, afterAdd.stops.size)
+
+        repo.removeDeliveryStop("rolled-drop")
+        val afterRemove = repo.activeDraft.value!!
+        assertEquals("start-depot", afterRemove.startStop?.id)
+        assertEquals("end-depot", afterRemove.endStop?.id)
+        assertEquals(Coordinate(51.4950, -0.1350), afterRemove.path.first())
+        assertEquals(Coordinate(51.5350, -0.1050), afterRemove.path.last())
+        assertEquals(3, afterRemove.stops.size)
+    }
+
+    @Test
+    fun `applyOpenTrafficReport adds roadwork delay while hiding open-source and OSM labels from UI summary`() {
+        val repo = createTestRepository()
+        val draft = repo.activeDraft.value!!
+        val initialDuration = draft.durationSeconds
+
+        val report = com.example.routekeeper.data.model.OpenTrafficReport(
+            overallLevel = TrafficLevel.MODERATE,
+            estimatedDelayMinutes = 4,
+            trafficSummary = "OpenStreetMap + OSRM flow along open-source route corridor",
+            sourceLabel = "OpenStreetMap + OSRM",
+            osmFeatures = listOf(
+                com.example.routekeeper.data.model.OsmCorridorFeature(
+                    title = "High Street Roadworks",
+                    kind = "Roadworks",
+                    roadName = "High Street"
+                )
+            )
+        )
+
+        repo.applyOpenTrafficReport(draft.id, draft.selectedAlternativeId, report)
+        val updated = repo.activeDraft.value!!
+        assertEquals(initialDuration + 120.0, updated.durationSeconds, 0.1)
+        val summary = updated.trafficSummary.orEmpty()
+        assertFalse(summary.contains("open-source", ignoreCase = true))
+        assertFalse(summary.contains("OpenStreetMap", ignoreCase = true))
+        assertFalse(summary.contains("OSRM", ignoreCase = true))
+        assertTrue(summary.contains("Live road traffic"))
+    }
 }
+
+

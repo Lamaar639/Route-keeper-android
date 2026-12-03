@@ -26,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Coffee
 import androidx.compose.material.icons.filled.GpsFixed
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Navigation
@@ -366,6 +367,68 @@ fun SettingsScreen(
                             inactiveTrackColor = colors.borderSubtle
                         )
                     )
+                }
+            }
+        }
+
+        // Default Quiet Layby Rest Stops
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("default_rest_stops_settings_card"),
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                border = BorderStroke(1.dp, colors.borderSubtle)
+            ) {
+                Column(modifier = Modifier.padding(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(imageVector = Icons.Default.Coffee, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "DEFAULT QUIET LAYBY REST STOPS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = colors.textMuted,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = "Scheduled break & slot-buffer layby stops pinned automatically between route drops.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = colors.textMuted,
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        (0..4).forEach { count ->
+                            FilterChip(
+                                selected = preferences.defaultRestStopCount == count,
+                                onClick = {
+                                    viewModel.updatePreferences(preferences.copy(defaultRestStopCount = count))
+                                },
+                                label = {
+                                    Text(
+                                        text = if (count == 0) "Off" else "$count",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = colors.brandPrimary,
+                                    selectedLabelColor = colors.onBrandPrimary,
+                                    labelColor = colors.textPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                                    .testTag("default_rest_stop_chip_$count")
+                            )
+                        }
+                    }
                 }
             }
         }

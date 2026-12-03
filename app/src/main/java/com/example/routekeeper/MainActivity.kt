@@ -56,7 +56,6 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.routekeeper.data.model.DeliveryStop
-import com.example.routekeeper.data.service.configureAppCheck
 import com.example.routekeeper.ui.screens.ActiveRouteScreen
 import com.example.routekeeper.ui.screens.CameraRouteCaptureDialog
 import com.example.routekeeper.ui.screens.DriverProgressScreen
@@ -91,7 +90,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        configureAppCheck(this, intent)
         enableEdgeToEdge()
         incomingShareIntent.value = intent
         setContent {

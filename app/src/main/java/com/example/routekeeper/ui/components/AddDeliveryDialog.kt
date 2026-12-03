@@ -1,11 +1,16 @@
 package com.example.routekeeper.ui.components
 
 import android.annotation.SuppressLint
+import android.graphics.Color as AndroidColor
+import android.os.Handler
+import android.os.Looper
+import android.view.MotionEvent
+import android.view.ViewGroup
 import android.webkit.JavascriptInterface
+import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -66,11 +71,13 @@ import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -359,8 +366,8 @@ fun AddDeliveryDialog(
                             )
                         }
 
-                        // Embedded Interactive Map Picker
-                        AnimatedVisibility(visible = isMapPickerOpen) {
+                        // Embedded Interactive Map Picker (direct mount at full 220.dp height so WebView never initializes at 0px)
+                        if (isMapPickerOpen) {
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -373,6 +380,7 @@ fun AddDeliveryDialog(
                                     InteractiveMapPinPicker(
                                         initialLat = pinnedLat ?: 51.5074,
                                         initialLon = pinnedLon ?: -0.1278,
+                                        isDarkTheme = colors.isDark,
                                         onPinPlaced = { lat, lon ->
                                             pinnedLat = lat
                                             pinnedLon = lon
@@ -566,83 +574,177 @@ fun AddDeliveryDialog(
 
 /**
  * Lightweight interactive Leaflet map that lets the driver tap to drop a pin.
+ * Uses the exact same resilient initialization pattern as LeafletWebViewViewport:
+ * inlined Leaflet assets, MATCH_PARENT layout params, onPageFinished JS init,
+ * ResizeObserver + onSizeChanged size invalidation, and CartoDB tile failover.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun InteractiveMapPinPicker(
     initialLat: Double,
     initialLon: Double,
+    isDarkTheme: Boolean = false,
     onPinPlaced: (lat: Double, lon: Double) -> Unit
 ) {
     val context = LocalContext.current
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
+    var isMapLoaded by remember { mutableStateOf(false) }
+    val latestOnPinPlaced by rememberUpdatedState(onPinPlaced)
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+
+    val (leafletCss, leafletJs) = remember {
+        val css = runCatching {
+            context.assets.open("leaflet/leaflet.css").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        val js = runCatching {
+            context.assets.open("leaflet/leaflet.js").bufferedReader().use { it.readText() }
+        }.getOrDefault("")
+        css to js
+    }
 
     val bridge = remember {
         object {
             @JavascriptInterface
             fun onPinDropped(lat: Double, lon: Double) {
-                onPinPlaced(lat, lon)
+                mainHandler.post {
+                    latestOnPinPlaced(lat, lon)
+                }
             }
         }
     }
 
-    val htmlContent = remember(initialLat, initialLon) {
+    val bgHex = if (isDarkTheme) "#111827" else "#F8FAFC"
+    val fallbackCartoUrl = if (isDarkTheme) {
+        "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
+    } else {
+        "https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png"
+    }
+
+    val cssBlock = if (leafletCss.isNotBlank()) {
+        "<style>\n$leafletCss\n</style>"
+    } else {
+        """<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />"""
+    }
+    val jsBlock = if (leafletJs.isNotBlank()) {
+        "<script>\n$leafletJs\n</script>"
+    } else {
+        """<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>"""
+    }
+
+    val htmlContent = remember(isDarkTheme, leafletCss, leafletJs) {
         """
         <!DOCTYPE html>
         <html>
         <head>
             <meta charset="utf-8" />
             <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-            <link rel="stylesheet" href="file:///android_asset/leaflet/leaflet.css" onerror="this.onerror=null;this.href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css';" />
-            <script src="file:///android_asset/leaflet/leaflet.js" onerror="this.onerror=null;this.src='https://unpkg.com/leaflet@1.9.4/dist/leaflet.js';"></script>
+            $cssBlock
             <style>
-                html, body, #map { margin: 0; padding: 0; width: 100%; height: 100%; background: #0f172a; }
+                html, body {
+                    margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden;
+                    background-color: $bgHex;
+                }
+                #map {
+                    position: absolute; top: 0; bottom: 0; left: 0; right: 0;
+                    width: 100%; height: 100%;
+                    background-color: $bgHex;
+                }
                 .pin-pulse {
-                    width: 28px; height: 28px; background: #ef4444; border-radius: 50%;
-                    border: 3px solid #ffffff; box-shadow: 0 0 12px rgba(239,68,68,0.9);
+                    width: 24px; height: 24px; background: #EF4444; border-radius: 50%;
+                    border: 3px solid #FFFFFF; box-shadow: 0 2px 10px rgba(239,68,68,0.85);
                     display: flex; align-items: center; justify-content: center;
-                    color: white; font-size: 14px; font-weight: bold;
+                }
+                .pin-dot {
+                    width: 8px; height: 8px; background: #FFFFFF; border-radius: 50%;
                 }
             </style>
         </head>
         <body>
             <div id="map"></div>
+            $jsBlock
             <script>
-                var map = L.map('map', { zoomControl: false }).setView([$initialLat, $initialLon], 14);
-                L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
-                    maxZoom: 19,
-                    attribution: '&copy; OpenStreetMap'
-                }).addTo(map);
-
+                var map = null;
                 var activeMarker = null;
+                var tileErrs = 0;
+                var usingFallback = false;
 
                 function placePin(lat, lon) {
+                    if (!map || typeof L === 'undefined') return;
                     if (activeMarker) {
                         map.removeLayer(activeMarker);
                     }
                     var icon = L.divIcon({
-                        className: '',
-                        html: '<div class="pin-pulse">📍</div>',
-                        iconSize: [28, 28],
-                        iconAnchor: [14, 28]
+                        className: 'pin-marker-wrapper',
+                        html: '<div class="pin-pulse"><div class="pin-dot"></div></div>',
+                        iconSize: [24, 24],
+                        iconAnchor: [12, 12]
                     });
                     activeMarker = L.marker([lat, lon], { icon: icon }).addTo(map);
                 }
 
-                placePin($initialLat, $initialLon);
-
-                map.on('click', function(e) {
-                    placePin(e.latlng.lat, e.latlng.lng);
-                    if (window.AndroidBridge && window.AndroidBridge.onPinDropped) {
-                        window.AndroidBridge.onPinDropped(e.latlng.lat, e.latlng.lng);
+                function initPinPickerMap(lat, lon) {
+                    if (typeof L === 'undefined') {
+                        setTimeout(function() { initPinPickerMap(lat, lon); }, 150);
+                        return;
                     }
-                });
+                    if (!map) {
+                        map = L.map('map', {
+                            zoomControl: true,
+                            attributionControl: true
+                        }).setView([lat, lon], 14);
 
-                setTimeout(function() { map.invalidateSize(true); }, 200);
+                        var osmLayer = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+                            maxZoom: 19,
+                            crossOrigin: true,
+                            attribution: '&copy; OpenStreetMap'
+                        }).addTo(map);
+
+                        osmLayer.on('tileerror', function() {
+                            tileErrs++;
+                            if (!usingFallback && tileErrs >= 2) {
+                                usingFallback = true;
+                                map.removeLayer(osmLayer);
+                                L.tileLayer('$fallbackCartoUrl', {
+                                    maxZoom: 19,
+                                    subdomains: 'abcd',
+                                    crossOrigin: true,
+                                    attribution: '&copy; OpenStreetMap &copy; CARTO'
+                                }).addTo(map);
+                            }
+                        });
+
+                        map.on('click', function(e) {
+                            placePin(e.latlng.lat, e.latlng.lng);
+                            if (window.AndroidBridge && window.AndroidBridge.onPinDropped) {
+                                window.AndroidBridge.onPinDropped(e.latlng.lat, e.latlng.lng);
+                            }
+                        });
+
+                        if (typeof ResizeObserver !== 'undefined') {
+                            new ResizeObserver(function() {
+                                if (map) map.invalidateSize(true);
+                            }).observe(document.getElementById('map'));
+                        }
+                    }
+
+                    placePin(lat, lon);
+                    setTimeout(function() { if (map) map.invalidateSize(true); }, 150);
+                    setTimeout(function() { if (map) map.invalidateSize(true); }, 450);
+                }
+
+                window.addEventListener('resize', function() {
+                    if (map) map.invalidateSize(true);
+                });
             </script>
         </body>
         </html>
         """.trimIndent()
+    }
+
+    LaunchedEffect(isMapLoaded, initialLat, initialLon) {
+        if (isMapLoaded) {
+            webViewRef?.evaluateJavascript("if (window.placePin) { window.placePin($initialLat, $initialLon); }", null)
+        }
     }
 
     DisposableEffect(Unit) {
@@ -652,21 +754,91 @@ private fun InteractiveMapPinPicker(
         }
     }
 
-    AndroidView(
-        factory = { ctx ->
-            WebView(ctx).apply {
-                settings.apply {
-                    javaScriptEnabled = true
-                    domStorageEnabled = true
-                    allowFileAccess = true
-                    cacheMode = WebSettings.LOAD_DEFAULT
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onSizeChanged {
+                if (isMapLoaded && it.width > 0 && it.height > 0) {
+                    webViewRef?.evaluateJavascript("if (window.map) { window.map.invalidateSize(true); }", null)
                 }
-                addJavascriptInterface(bridge, "AndroidBridge")
-                webViewClient = WebViewClient()
-                loadDataWithBaseURL("file:///android_asset/leaflet/", htmlContent, "text/html", "UTF-8", null)
-                webViewRef = this
             }
-        },
-        modifier = Modifier.fillMaxSize().testTag("map_pin_picker_webview")
-    )
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                WebView(ctx).apply {
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setBackgroundColor(AndroidColor.parseColor(bgHex))
+                    setOnTouchListener { v, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> {
+                                v.parent?.requestDisallowInterceptTouchEvent(true)
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                v.parent?.requestDisallowInterceptTouchEvent(false)
+                            }
+                        }
+                        false
+                    }
+                    settings.apply {
+                        javaScriptEnabled = true
+                        domStorageEnabled = true
+                        allowFileAccess = true
+                        allowContentAccess = true
+                        mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+                        cacheMode = WebSettings.LOAD_DEFAULT
+                        userAgentString = "RouteKeeper-Android/1.0 (+https://routekeeper.app)"
+                    }
+                    webChromeClient = WebChromeClient()
+                    addJavascriptInterface(bridge, "AndroidBridge")
+                    webViewClient = object : WebViewClient() {
+                        override fun onPageFinished(view: WebView?, url: String?) {
+                            super.onPageFinished(view, url)
+                            isMapLoaded = true
+                            view?.evaluateJavascript(
+                                "if (window.initPinPickerMap) { window.initPinPickerMap($initialLat, $initialLon); }",
+                                null
+                            )
+                        }
+                    }
+                    loadDataWithBaseURL("https://routekeeper.app/", htmlContent, "text/html", "UTF-8", null)
+                    webViewRef = this
+                }
+            },
+            update = { wv ->
+                webViewRef = wv
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("map_pin_picker_webview")
+        )
+
+        if (!isMapLoaded) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(if (isDarkTheme) Color(0xFF111827) else Color(0xFFF8FAFC)),
+                contentAlignment = Alignment.Center
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = Color(0xFF285C4F)
+                    )
+                    Text(
+                        text = "Loading street map...",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (isDarkTheme) Color(0xFFE5E7EB) else Color(0xFF374151)
+                    )
+                }
+            }
+        }
+    }
 }

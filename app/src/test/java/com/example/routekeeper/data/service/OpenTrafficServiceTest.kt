@@ -77,15 +77,13 @@ class OpenTrafficServiceTest {
             trafficSegments = segments,
             routeSteps = emptyList(),
             osmScan = OsmCorridorScan(liveOsmQueried = true),
-            departureTime = "10:30",
-            routeModeLabel = "Fastest",
-            updatedAtLabel = "10:25"
+            departureTime = "10:30"
         )
 
         assertEquals(TrafficLevel.CLEAR, report.overallLevel)
         assertEquals(0, report.estimatedDelayMinutes)
         assertEquals("OpenStreetMap + OSRM", report.sourceLabel)
-        assertTrue(report.roadworksSummary.contains("No OSM roadworks"))
+        assertTrue(report.osmFeatures.isEmpty())
     }
 
     @Test
@@ -116,14 +114,12 @@ class OpenTrafficServiceTest {
             trafficSegments = segments,
             routeSteps = emptyList(),
             osmScan = osmScan,
-            departureTime = "08:30",
-            routeModeLabel = "Fastest",
-            updatedAtLabel = "08:15"
+            departureTime = "08:30"
         )
 
         assertTrue(report.estimatedDelayMinutes >= 10)
         assertTrue(report.overallLevel >= TrafficLevel.BUSY)
-        assertTrue(report.affectedRoads.contains("High Street"))
+        assertTrue(report.osmFeatures.any { it.roadName == "High Street" })
         assertTrue(report.sourceLabel.contains("Driver GPS"))
         assertFalse(report.trafficSummary.isBlank())
     }
@@ -165,8 +161,7 @@ class OpenTrafficServiceTest {
             osmScan = OpenTrafficService.parseOverpassCorridorResponse(
                 """{"elements":[{"type":"way","id":1,"tags":{"highway":"construction","name":"High Street"}}]}"""
             )!!,
-            departureTime = "09:00",
-            routeModeLabel = "Fastest"
+            departureTime = "09:00"
         )
 
         val (updatedSegments, updatedSteps) = OpenTrafficService.applyOpenReportToTraffic(segments, steps, report)
@@ -188,4 +183,34 @@ class OpenTrafficServiceTest {
         assertTrue(query.contains("[out:json]"))
         assertFalse(query.contains("key="))
     }
+
+    @Test
+    fun `buildTrafficReport keeps long clear corridor CLEAR even with slight speed variance and traffic signals`() {
+        val longClearSegments = (0 until 10).map { idx ->
+            TrafficRouteSegment(
+                startLat = 51.50 + idx * 0.04,
+                startLon = -0.12,
+                endLat = 51.50 + (idx + 1) * 0.04,
+                endLon = -0.12,
+                trafficLevel = TrafficLevel.CLEAR,
+                roadName = "Station Road",
+                expectedSpeedMph = 26.5f,
+                freeFlowSpeedMph = 30f,
+                source = "Road Profile + Time"
+            )
+        }
+
+        val report = OpenTrafficService.buildTrafficReport(
+            stops = emptyList(),
+            trafficSegments = longClearSegments,
+            routeSteps = emptyList(),
+            osmScan = OsmCorridorScan(signalCount = 18, liveOsmQueried = true),
+            departureTime = "10:30"
+        )
+
+        assertEquals(TrafficLevel.CLEAR, report.overallLevel)
+        assertEquals(0, report.estimatedDelayMinutes)
+        assertFalse(report.trafficSummary.contains("open-source", ignoreCase = true))
+    }
 }
+

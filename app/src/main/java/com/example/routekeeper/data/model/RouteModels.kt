@@ -91,14 +91,8 @@ data class OpenTrafficReport(
     val overallLevel: TrafficLevel = TrafficLevel.CLEAR,
     val estimatedDelayMinutes: Int = 0,
     val trafficSummary: String = "",
-    val roadworksSummary: String = "No OSM roadworks tagged along corridor",
-    val bottlenecksSummary: String = "No major delays detected",
-    val delayAdvice: String = "",
-    val affectedRoads: List<String> = emptyList(),
     val osmFeatures: List<OsmCorridorFeature> = emptyList(),
-    val sourceLabel: String = "OpenStreetMap + OSRM",
-    val updatedAtLabel: String = "",
-    val routeModeLabel: String = ""
+    val sourceLabel: String = "OpenStreetMap + OSRM"
 )
 
 @Serializable
@@ -191,7 +185,6 @@ data class RouteDraft(
     val activeNavigatingStopId: String? = null,
     val isTrackCombined: Boolean = false,
     val actualTrack: List<GpsBreadcrumb> = emptyList(),
-    val isRouteStarted: Boolean = false,
     val isRecordingGps: Boolean = false,
     val routeStartedAt: String? = null,
     val speedLimitMph: Float = 30f
@@ -220,7 +213,9 @@ data class SavedRoute(
     val isTrackCombined: Boolean = false,
     val actualTrack: List<GpsBreadcrumb> = emptyList(),
     val routeStartedAt: String? = null,
-    val speedLimitMph: Float = 30f
+    val speedLimitMph: Float = 30f,
+    val restStopCount: Int = 2,
+    val waitStops: List<QuietWaitStop> = emptyList()
 )
 
 enum class AppThemeId(
@@ -237,8 +232,6 @@ enum class AppThemeId(
 
 @Serializable
 data class MapPreferences(
-    val markerColor: String = "#1E453B",
-    val lineColor: String = "#2563EB",
     val defaultNavApp: String = "google", // "google", "waze", "osm"
     val defaultDwellMinutes: Double = 6.5,
     val defaultRestStopCount: Int = 2,

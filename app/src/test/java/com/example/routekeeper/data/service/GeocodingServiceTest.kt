@@ -151,4 +151,40 @@ class GeocodingServiceTest {
         assertTrue(variants.contains("14 London Road, Reading, RG1 5AB"))
         assertTrue(variants.last() == "RG1 5AB")
     }
+
+    @Test
+    fun `defaultProviders prioritizes fast providers before rate-limited Nominatim`() {
+        val ids = GeocodingService.defaultProviders(null).map { it.id }
+        assertEquals(listOf("arcgis", "postcodes_io", "photon", "nominatim"), ids)
+    }
+
+    @Test
+    fun `geocodeStopsStreaming skips already located stops without calling providers`() = runBlocking {
+        val locatedStop = DeliveryStop(
+            id = "already-pinned",
+            name = "Pinned Stop",
+            phone = "",
+            address = "14 London Road, Reading, RG1 5AB",
+            latitude = 51.4543,
+            longitude = -0.9781,
+            geocodeStatus = GeocodeStatus.LOCATED
+        )
+        val p1 = FakeProvider("arcgis", "ArcGIS World") { Coordinate(51.0, 0.0) }
+        val p2 = FakeProvider("postcodes_io", "Postcodes.io") { Coordinate(51.0, 0.0) }
+
+        val updates = mutableListOf<DeliveryStop>()
+        val results = GeocodingService.geocodeStopsStreaming(
+            stops = listOf(locatedStop),
+            providers = listOf(p1, p2)
+        ) { _, updated, _ ->
+            updates.add(updated)
+        }
+
+        assertEquals(0, p1.callCount)
+        assertEquals(0, p2.callCount)
+        assertEquals(1, results.size)
+        assertEquals(51.4543, results.first().latitude!!, 0.0001)
+        assertEquals(1, updates.size)
+    }
 }
+

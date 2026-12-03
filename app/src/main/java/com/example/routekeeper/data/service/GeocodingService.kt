@@ -17,6 +17,8 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dispatcher
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
@@ -44,11 +46,15 @@ interface GeocodingProvider {
 object GeocodingService {
 
     const val MATCH_THRESHOLD_METERS = 750.0
-    private const val MAX_CONCURRENT_REQUESTS = 3
+    private const val MAX_CONCURRENT_REQUESTS = 8
 
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(7, TimeUnit.SECONDS)
-        .readTimeout(8, TimeUnit.SECONDS)
+        .dispatcher(Dispatcher().apply {
+            maxRequests = 32
+            maxRequestsPerHost = 12
+        })
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
         .build()
 
     private val nominatimGateMutex = Mutex()
@@ -67,16 +73,6 @@ object GeocodingService {
     private val UNIT_PREFIX_REGEX = Regex(
         """^(?:flat|apt|apartment|unit|suite|room|floor|plot)\s+[a-z0-9-]+\s*[,/-]\s*""",
         RegexOption.IGNORE_CASE
-    )
-
-    // Strict sample-only landmark cache (requires exact postcode so real towns/streets like "London Road, Reading" never match)
-    private val SAMPLE_LANDMARK_COORDINATES = mapOf(
-        "sw1a 2aa" to Coordinate(51.503364, -0.127625),
-        "nw1 6xe" to Coordinate(51.523767, -0.158556),
-        "wc1b 5eh" to Coordinate(51.521740, -0.125740),
-        "wc2e 8hd" to Coordinate(51.511746, -0.123997),
-        "wc2n 5dn" to Coordinate(51.508039, -0.128069),
-        "se1 1tl" to Coordinate(51.505500, -0.090800)
     )
 
     fun clearCache() {
@@ -128,12 +124,12 @@ object GeocodingService {
 
     fun defaultProviders(context: Context? = null): List<GeocodingProvider> = buildList {
         add(ArcGisGeocodingProvider())
-        add(PhotonGeocodingProvider())
-        add(NominatimGeocodingProvider())
         add(PostcodesIoGeocodingProvider())
         if (context != null) {
             add(AndroidPlatformGeocoderProvider(context.applicationContext))
         }
+        add(PhotonGeocodingProvider())
+        add(NominatimGeocodingProvider())
     }
 
     suspend fun geocodeStop(
@@ -176,7 +172,7 @@ object GeocodingService {
 
         val pendingStates = mutableListOf<StopWorkState>()
 
-        // Pre-fill already-located stops, sample landmarks, and verified cache hits
+        // Pre-fill already-located stops and verified cache hits
         for (i in stops.indices) {
             val stop = stops[i]
             if (stop.geocodeStatus == GeocodeStatus.LOCATED &&
@@ -188,20 +184,6 @@ object GeocodingService {
             }
 
             val normKey = stop.address.trim().lowercase().replace(Regex("""\s+"""), " ")
-
-            val sampleCoord = SAMPLE_LANDMARK_COORDINATES.entries
-                .firstOrNull { (pc, _) -> normKey.contains(pc) }
-                ?.value
-            if (sampleCoord != null) {
-                results[i] = stop.copy(
-                    latitude = sampleCoord.latitude,
-                    longitude = sampleCoord.longitude,
-                    geocodeStatus = GeocodeStatus.LOCATED,
-                    geocodeError = null,
-                    geocodedBy = "RouteKeeper Verified Landmark"
-                )
-                continue
-            }
 
             val cached = verifiedCache[normKey]
             if (cached != null && cached.latitude != null && cached.longitude != null) {
@@ -327,32 +309,24 @@ object GeocodingService {
     ): List<DeliveryStop> = withContext(Dispatchers.IO) {
         if (stops.isEmpty()) return@withContext emptyList()
         val results = stops.toMutableList()
-        val semaphore = Semaphore(2)
+        val semaphore = Semaphore(MAX_CONCURRENT_REQUESTS)
         val callbackMutex = Mutex()
 
         coroutineScope {
             stops.mapIndexed { index, stop ->
                 async {
-                    val normKey = stop.address.trim().lowercase().replace(Regex("""\s+"""), " ")
-                    val sampleCoord = SAMPLE_LANDMARK_COORDINATES.entries
-                        .firstOrNull { (pc, _) -> normKey.contains(pc) }
-                        ?.value
-                    if (sampleCoord != null) {
-                        val resolved = stop.copy(
-                            latitude = sampleCoord.latitude,
-                            longitude = sampleCoord.longitude,
-                            geocodeStatus = GeocodeStatus.LOCATED,
-                            geocodeError = null,
-                            geocodedBy = "RouteKeeper Verified Landmark"
-                        )
-                        results[index] = resolved
-                        delay(70L * (index % 4))
+                    if (stop.geocodeStatus == GeocodeStatus.LOCATED &&
+                        stop.latitude != null &&
+                        stop.longitude != null
+                    ) {
+                        results[index] = stop
                         callbackMutex.withLock {
-                            onStopUpdated(index, resolved, "Pinned ${stop.name}")
+                            onStopUpdated(index, stop, "Pinned ${stop.name}")
                         }
                         return@async
                     }
 
+                    val normKey = stop.address.trim().lowercase().replace(Regex("""\s+"""), " ")
                     val cached = verifiedCache[normKey]
                     if (cached != null && cached.latitude != null && cached.longitude != null) {
                         val resolved = stop.copy(
@@ -363,7 +337,6 @@ object GeocodingService {
                             geocodedBy = cached.geocodedBy
                         )
                         results[index] = resolved
-                        delay(70L * (index % 4))
                         callbackMutex.withLock {
                             onStopUpdated(index, resolved, "Pinned ${stop.name} (${cached.geocodedBy ?: "Cached"})")
                         }
@@ -547,7 +520,7 @@ object GeocodingService {
         override val precisionRank: Int = 5
 
         override suspend fun geocode(address: String): GeocodeCandidate? {
-            for (query in buildQueryVariants(address)) {
+            for (query in buildQueryVariants(address).take(3)) {
                 val encoded = URLEncoder.encode(query, "UTF-8")
                 val url =
                     "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates" +
@@ -582,9 +555,9 @@ object GeocodingService {
         override val precisionRank: Int = 3
 
         override suspend fun geocode(address: String): GeocodeCandidate? {
-            for (query in buildQueryVariants(address)) {
+            for (query in buildQueryVariants(address).take(2)) {
                 photonGateMutex.withLock {
-                    val waitMs = 280L - (System.currentTimeMillis() - lastPhotonCallMs)
+                    val waitMs = 120L - (System.currentTimeMillis() - lastPhotonCallMs)
                     if (waitMs > 0) delay(waitMs)
                     lastPhotonCallMs = System.currentTimeMillis()
                 }
@@ -622,9 +595,15 @@ object GeocodingService {
         override val precisionRank: Int = 4
 
         override suspend fun geocode(address: String): GeocodeCandidate? {
-            for (query in buildQueryVariants(address)) {
+            val allVariants = buildQueryVariants(address)
+            val fastVariants = if (allVariants.size <= 2) {
+                allVariants
+            } else {
+                listOf(allVariants.first(), allVariants.last())
+            }
+            for (query in fastVariants) {
                 nominatimGateMutex.withLock {
-                    val waitMs = 1050L - (System.currentTimeMillis() - lastNominatimCallMs)
+                    val waitMs = 1000L - (System.currentTimeMillis() - lastNominatimCallMs)
                     if (waitMs > 0) delay(waitMs)
                     lastNominatimCallMs = System.currentTimeMillis()
                 }
@@ -681,18 +660,20 @@ object GeocodingService {
         override suspend fun geocode(address: String): GeocodeCandidate? {
             if (!Geocoder.isPresent()) return null
             val geocoder = Geocoder(context, Locale.getDefault())
-            for (query in buildQueryVariants(address).take(3)) {
+            for (query in buildQueryVariants(address).take(2)) {
                 val coord = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    suspendCancellableCoroutine<Coordinate?> { cont ->
-                        runCatching {
-                            geocoder.getFromLocationName(query, 1) { addresses ->
-                                val hit = addresses.firstOrNull()
-                                if (cont.isActive) {
-                                    cont.resume(hit?.let { Coordinate(it.latitude, it.longitude) })
+                    withTimeoutOrNull(2500L) {
+                        suspendCancellableCoroutine<Coordinate?> { cont ->
+                            runCatching {
+                                geocoder.getFromLocationName(query, 1) { addresses ->
+                                    val hit = addresses.firstOrNull()
+                                    if (cont.isActive) {
+                                        cont.resume(hit?.let { Coordinate(it.latitude, it.longitude) })
+                                    }
                                 }
+                            }.onFailure {
+                                if (cont.isActive) cont.resume(null)
                             }
-                        }.onFailure {
-                            if (cont.isActive) cont.resume(null)
                         }
                     }
                 } else {
@@ -723,7 +704,7 @@ object GeocodingService {
                     .build()
 
                 var shouldRetry = false
-                var retryAfterMs = 900L * (attempt + 1)
+                var retryAfterMs = 400L * (attempt + 1)
 
                 httpClient.newCall(request).execute().use { response ->
                     if (response.isSuccessful) {
@@ -736,7 +717,7 @@ object GeocodingService {
                     if (response.code == 429 || response.code in 500..599) {
                         shouldRetry = true
                         val retryHeader = response.header("Retry-After")?.toLongOrNull()
-                        if (retryHeader != null && retryHeader in 1..5) {
+                        if (retryHeader != null && retryHeader in 1..4) {
                             retryAfterMs = retryHeader * 1000L
                         }
                     }
@@ -751,7 +732,7 @@ object GeocodingService {
                 throw ce
             } catch (_: Exception) {
                 if (attempt < maxAttempts - 1) {
-                    delay(450L)
+                    delay(300L)
                 } else {
                     return null
                 }

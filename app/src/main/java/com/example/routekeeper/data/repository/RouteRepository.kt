@@ -57,7 +57,7 @@ class RouteRepository(context: Context? = null) {
         return MapPreferences(
             defaultNavApp = sp.getString("default_nav_app", "google") ?: "google",
             defaultDwellMinutes = sp.getFloat("default_dwell_minutes", 6.5f).toDouble(),
-            defaultRestStopCount = sp.getInt("default_rest_stop_count", 2),
+            defaultRestStopCount = sp.getInt("default_rest_stop_count", 2).coerceIn(0, 4),
             audioAlertsEnabled = sp.getBoolean("audio_alerts_enabled", true),
             useKmh = sp.getBoolean("use_kmh", false),
             gpsIntervalSeconds = sp.getInt("gps_interval_seconds", 5).coerceIn(1, 5),
@@ -70,6 +70,16 @@ class RouteRepository(context: Context? = null) {
         _activeDraft.value = draft
     }
 
+    private fun buildRouteCoordinates(
+        startStop: DeliveryStop?,
+        stops: List<DeliveryStop>,
+        endStop: DeliveryStop?
+    ): List<Coordinate> = buildList {
+        startStop?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+        stops.forEach { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+        endStop?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+    }
+
     fun updateDraftDepartureTime(time: String) {
         _activeDraft.update { current ->
             if (current == null) return@update null
@@ -77,21 +87,157 @@ class RouteRepository(context: Context? = null) {
                 RoutingService.calculateSchedule(
                     stops = current.stops,
                     departureStartTime = time,
-                    defaultDwellMinutes = current.defaultDwellMinutes
+                    defaultDwellMinutes = current.defaultDwellMinutes,
+                    startStop = current.startStop,
+                    endStop = current.endStop,
+                    restStopCount = current.restStopCount
                 )
             } else current.stops
+            val waitStops = RoutingService.generateQuietWaitStops(scheduled, current.restStopCount, current.defaultDwellMinutes)
             current.copy(
                 departureStartTime = time,
-                stops = scheduled
+                stops = scheduled,
+                waitStops = waitStops
             )
         }
     }
 
     fun updateStartAndEndPoints(startStop: DeliveryStop?, endStop: DeliveryStop?) {
         _activeDraft.update { current ->
-            current?.copy(
+            if (current == null) return@update null
+            val scheduled = if (current.stops.any { it.latitude != null && it.longitude != null }) {
+                RoutingService.calculateSchedule(
+                    stops = current.stops,
+                    departureStartTime = current.departureStartTime,
+                    defaultDwellMinutes = current.defaultDwellMinutes,
+                    startStop = startStop,
+                    endStop = endStop,
+                    restStopCount = current.restStopCount
+                )
+            } else current.stops
+            val waitStops = RoutingService.generateQuietWaitStops(scheduled, current.restStopCount, current.defaultDwellMinutes)
+            val newPath = buildRouteCoordinates(startStop, scheduled, endStop)
+            val newDist = RoutingService.calculatePathDistanceMeters(newPath)
+            current.copy(
                 startStop = startStop,
-                endStop = endStop
+                endStop = endStop,
+                stops = scheduled,
+                waitStops = waitStops,
+                path = newPath,
+                distanceMeters = if (newPath.size >= 2) newDist else current.distanceMeters,
+                durationSeconds = if (newPath.size >= 2) newDist / 416.0 * 60.0 else current.durationSeconds
+            )
+        }
+    }
+
+    fun updateStartPoint(startStop: DeliveryStop?) {
+        _activeDraft.update { current ->
+            if (current == null) return@update null
+            val scheduled = if (current.stops.any { it.latitude != null && it.longitude != null }) {
+                RoutingService.calculateSchedule(
+                    stops = current.stops,
+                    departureStartTime = current.departureStartTime,
+                    defaultDwellMinutes = current.defaultDwellMinutes,
+                    startStop = startStop,
+                    endStop = current.endStop,
+                    restStopCount = current.restStopCount
+                )
+            } else current.stops
+            val waitStops = RoutingService.generateQuietWaitStops(scheduled, current.restStopCount, current.defaultDwellMinutes)
+            val newPath = buildRouteCoordinates(startStop, scheduled, current.endStop)
+            val newDist = RoutingService.calculatePathDistanceMeters(newPath)
+            current.copy(
+                startStop = startStop,
+                stops = scheduled,
+                waitStops = waitStops,
+                path = newPath,
+                distanceMeters = if (newPath.size >= 2) newDist else 0.0,
+                durationSeconds = if (newPath.size >= 2) newDist / 416.0 * 60.0 else 0.0
+            )
+        }
+    }
+
+    fun updateEndPoint(endStop: DeliveryStop?) {
+        _activeDraft.update { current ->
+            if (current == null) return@update null
+            val scheduled = if (current.stops.any { it.latitude != null && it.longitude != null }) {
+                RoutingService.calculateSchedule(
+                    stops = current.stops,
+                    departureStartTime = current.departureStartTime,
+                    defaultDwellMinutes = current.defaultDwellMinutes,
+                    startStop = current.startStop,
+                    endStop = endStop,
+                    restStopCount = current.restStopCount
+                )
+            } else current.stops
+            val waitStops = RoutingService.generateQuietWaitStops(scheduled, current.restStopCount, current.defaultDwellMinutes)
+            val newPath = buildRouteCoordinates(current.startStop, scheduled, endStop)
+            val newDist = RoutingService.calculatePathDistanceMeters(newPath)
+            current.copy(
+                endStop = endStop,
+                stops = scheduled,
+                waitStops = waitStops,
+                path = newPath,
+                distanceMeters = if (newPath.size >= 2) newDist else 0.0,
+                durationSeconds = if (newPath.size >= 2) newDist / 416.0 * 60.0 else 0.0
+            )
+        }
+    }
+
+    fun updateStartPointIfMatches(draftId: String, expectedStopId: String, resolvedStop: DeliveryStop) {
+        _activeDraft.update { current ->
+            if (current == null || current.id != draftId || current.startStop?.id != expectedStopId) {
+                return@update current
+            }
+            val scheduled = if (current.stops.any { it.latitude != null && it.longitude != null }) {
+                RoutingService.calculateSchedule(
+                    stops = current.stops,
+                    departureStartTime = current.departureStartTime,
+                    defaultDwellMinutes = current.defaultDwellMinutes,
+                    startStop = resolvedStop,
+                    endStop = current.endStop,
+                    restStopCount = current.restStopCount
+                )
+            } else current.stops
+            val waitStops = RoutingService.generateQuietWaitStops(scheduled, current.restStopCount, current.defaultDwellMinutes)
+            val newPath = buildRouteCoordinates(resolvedStop, scheduled, current.endStop)
+            val newDist = RoutingService.calculatePathDistanceMeters(newPath)
+            current.copy(
+                startStop = resolvedStop,
+                stops = scheduled,
+                waitStops = waitStops,
+                path = if (current.path.size <= current.stops.size + 2) newPath else current.path,
+                distanceMeters = if (current.path.size <= current.stops.size + 2 && newPath.size >= 2) newDist else current.distanceMeters,
+                durationSeconds = if (current.path.size <= current.stops.size + 2 && newPath.size >= 2) newDist / 416.0 * 60.0 else current.durationSeconds
+            )
+        }
+    }
+
+    fun updateEndPointIfMatches(draftId: String, expectedStopId: String, resolvedStop: DeliveryStop) {
+        _activeDraft.update { current ->
+            if (current == null || current.id != draftId || current.endStop?.id != expectedStopId) {
+                return@update current
+            }
+            val scheduled = if (current.stops.any { it.latitude != null && it.longitude != null }) {
+                RoutingService.calculateSchedule(
+                    stops = current.stops,
+                    departureStartTime = current.departureStartTime,
+                    defaultDwellMinutes = current.defaultDwellMinutes,
+                    startStop = current.startStop,
+                    endStop = resolvedStop,
+                    restStopCount = current.restStopCount
+                )
+            } else current.stops
+            val waitStops = RoutingService.generateQuietWaitStops(scheduled, current.restStopCount, current.defaultDwellMinutes)
+            val newPath = buildRouteCoordinates(current.startStop, scheduled, resolvedStop)
+            val newDist = RoutingService.calculatePathDistanceMeters(newPath)
+            current.copy(
+                endStop = resolvedStop,
+                stops = scheduled,
+                waitStops = waitStops,
+                path = if (current.path.size <= current.stops.size + 2) newPath else current.path,
+                distanceMeters = if (current.path.size <= current.stops.size + 2 && newPath.size >= 2) newDist else current.distanceMeters,
+                durationSeconds = if (current.path.size <= current.stops.size + 2 && newPath.size >= 2) newDist / 416.0 * 60.0 else current.durationSeconds
             )
         }
     }
@@ -101,14 +247,17 @@ class RouteRepository(context: Context? = null) {
             if (current == null) {
                 val nowStr = SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(Date())
                 val stopsList = listOf(stop.copy(sourceSequence = 1, dropNumber = stop.dropNumber ?: "1"))
-                val coords = stopsList.mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
+                val scheduled = if (stopsList.any { it.latitude != null && it.longitude != null }) {
+                    RoutingService.calculateSchedule(stopsList, "09:00", 6.5)
+                } else stopsList
+                val coords = buildRouteCoordinates(null, scheduled, null)
                 val dist = RoutingService.calculatePathDistanceMeters(coords)
                 RouteDraft(
                     id = UUID.randomUUID().toString(),
                     name = "Custom Route (${nowStr})",
                     sourceName = "Manual Delivery Entry",
                     createdAt = nowStr,
-                    stops = stopsList,
+                    stops = scheduled,
                     path = coords,
                     distanceMeters = dist,
                     durationSeconds = if (coords.size >= 2) dist / 416.0 * 60.0 else 0.0,
@@ -121,10 +270,22 @@ class RouteRepository(context: Context? = null) {
                     dropNumber = stop.dropNumber ?: "$nextSeq"
                 )
                 val updatedStops = current.stops + newStop
-                val path = updatedStops.mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
+                val scheduled = if (updatedStops.any { it.latitude != null && it.longitude != null }) {
+                    RoutingService.calculateSchedule(
+                        stops = updatedStops,
+                        departureStartTime = current.departureStartTime,
+                        defaultDwellMinutes = current.defaultDwellMinutes,
+                        startStop = current.startStop,
+                        endStop = current.endStop,
+                        restStopCount = current.restStopCount
+                    )
+                } else updatedStops
+                val waitStops = RoutingService.generateQuietWaitStops(scheduled, current.restStopCount, current.defaultDwellMinutes)
+                val path = buildRouteCoordinates(current.startStop, scheduled, current.endStop)
                 val dist = RoutingService.calculatePathDistanceMeters(path)
                 current.copy(
-                    stops = updatedStops,
+                    stops = scheduled,
+                    waitStops = waitStops,
                     path = path,
                     distanceMeters = dist,
                     durationSeconds = if (path.size >= 2) dist / 416.0 * 60.0 else current.durationSeconds
@@ -137,10 +298,22 @@ class RouteRepository(context: Context? = null) {
         _activeDraft.update { current ->
             if (current == null) return@update null
             val filtered = current.stops.filter { it.id != stopId }
-            val path = filtered.mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
+            val scheduled = if (filtered.any { it.latitude != null && it.longitude != null }) {
+                RoutingService.calculateSchedule(
+                    stops = filtered,
+                    departureStartTime = current.departureStartTime,
+                    defaultDwellMinutes = current.defaultDwellMinutes,
+                    startStop = current.startStop,
+                    endStop = current.endStop,
+                    restStopCount = current.restStopCount
+                )
+            } else filtered
+            val waitStops = RoutingService.generateQuietWaitStops(scheduled, current.restStopCount, current.defaultDwellMinutes)
+            val path = buildRouteCoordinates(current.startStop, scheduled, current.endStop)
             val dist = RoutingService.calculatePathDistanceMeters(path)
             current.copy(
-                stops = filtered,
+                stops = scheduled,
+                waitStops = waitStops,
                 path = path,
                 distanceMeters = dist,
                 durationSeconds = if (path.size >= 2) dist / 416.0 * 60.0 else 0.0
@@ -154,26 +327,31 @@ class RouteRepository(context: Context? = null) {
             val reordered = RoutingService.reorderStopsForMode(
                 stops = current.stops,
                 baseFastestOrderIds = current.baseFastestOrderIds,
-                modeId = modeId
+                modeId = modeId,
+                startStop = current.startStop,
+                endStop = current.endStop
             )
             val scheduled = RoutingService.calculateSchedule(
                 stops = reordered,
                 departureStartTime = current.departureStartTime,
-                defaultDwellMinutes = current.defaultDwellMinutes
+                defaultDwellMinutes = current.defaultDwellMinutes,
+                startStop = current.startStop,
+                endStop = current.endStop,
+                restStopCount = current.restStopCount
             )
-            val newPath = scheduled.mapNotNull {
-                if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null
-            }
+            val waitStops = RoutingService.generateQuietWaitStops(scheduled, current.restStopCount, current.defaultDwellMinutes)
+            val newPath = buildRouteCoordinates(current.startStop, scheduled, current.endStop)
             val newDist = RoutingService.calculatePathDistanceMeters(newPath)
             val matchedOpt = current.alternativeRoutes.find { it.id == modeId }
 
             val nextDuration = matchedOpt?.durationSeconds ?: (newDist / 416.0 * 60.0)
             current.copy(
                 stops = scheduled,
+                waitStops = waitStops,
                 path = newPath,
                 trafficSegments = emptyList(),
                 routeSteps = emptyList(),
-                trafficSummary = "Updating open-source street navigation & traffic...",
+                trafficSummary = "Updating street navigation & traffic...",
                 openTrafficReport = null,
                 selectedAlternativeId = modeId,
                 distanceMeters = matchedOpt?.distanceMeters ?: newDist,
@@ -275,7 +453,17 @@ class RouteRepository(context: Context? = null) {
         } else {
             "On schedule"
         }
-        return "${report.sourceLabel} ($delayTag) · ${report.trafficSummary.take(96)}"
+        val roadworksTag = if (report.osmFeatures.isNotEmpty()) {
+            " · ${report.osmFeatures.size} roadwork zone(s)"
+        } else {
+            ""
+        }
+        val sanitizedSummary = report.trafficSummary
+            .replace("OpenStreetMap", "road network", ignoreCase = true)
+            .replace("OSM roadworks", "roadworks", ignoreCase = true)
+            .replace("open-source", "live", ignoreCase = true)
+            .replace("OSRM", "road", ignoreCase = true)
+        return "Live road traffic ($delayTag$roadworksTag) · ${sanitizedSummary.take(96)}"
     }
 
     fun getAllHistoricalBreadcrumbs(): List<GpsBreadcrumb> {
@@ -287,14 +475,15 @@ class RouteRepository(context: Context? = null) {
     fun updateDraftStops(stops: List<DeliveryStop>) {
         _activeDraft.update { current ->
             if (current == null) return@update null
-            val path = stops.filter { it.latitude != null && it.longitude != null }
-                .map { Coordinate(it.latitude!!, it.longitude!!) }
+            val path = buildRouteCoordinates(current.startStop, stops, current.endStop)
             val dist = RoutingService.calculatePathDistanceMeters(path)
+            val waitStops = RoutingService.generateQuietWaitStops(stops, current.restStopCount, current.defaultDwellMinutes)
             current.copy(
                 stops = stops,
+                waitStops = waitStops,
                 path = path,
                 distanceMeters = dist,
-                durationSeconds = dist / 416.0 * 60.0
+                durationSeconds = if (path.size >= 2) dist / 416.0 * 60.0 else 0.0
             )
         }
     }
@@ -327,7 +516,6 @@ class RouteRepository(context: Context? = null) {
             current.copy(
                 trackSegments = updatedSegments,
                 activeNavigatingStopId = stopId,
-                isRouteStarted = true,
                 isRecordingGps = true,
                 isTrackCombined = false,
                 routeStartedAt = current.routeStartedAt ?: nowTime
@@ -456,7 +644,9 @@ class RouteRepository(context: Context? = null) {
             isTrackCombined = true,
             actualTrack = finalTrack,
             routeStartedAt = draft.routeStartedAt,
-            speedLimitMph = draft.speedLimitMph
+            speedLimitMph = draft.speedLimitMph,
+            restStopCount = draft.restStopCount,
+            waitStops = draft.waitStops
         )
         _savedRoutes.update { existing ->
             listOf(saved) + existing.filterNot { it.id == historyId || it.id == draft.id }
@@ -489,7 +679,32 @@ class RouteRepository(context: Context? = null) {
         }
     }
 
-    fun setRouteTrackingState(started: Boolean, recording: Boolean) {
+    fun updateStopGeocodeIfDraftMatches(draftId: String, updatedStop: DeliveryStop) {
+        _activeDraft.update { current ->
+            if (current == null || current.id != draftId) return@update current
+            val updatedStops = current.stops.map { st ->
+                if (st.id == updatedStop.id) {
+                    st.copy(
+                        latitude = updatedStop.latitude,
+                        longitude = updatedStop.longitude,
+                        geocodeStatus = updatedStop.geocodeStatus,
+                        geocodeError = updatedStop.geocodeError,
+                        geocodedBy = updatedStop.geocodedBy
+                    )
+                } else st
+            }
+            val updatedPath = if (current.path.size <= current.stops.size + 2) {
+                buildList {
+                    current.startStop?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                    updatedStops.forEach { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                    current.endStop?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                }
+            } else current.path
+            current.copy(stops = updatedStops, path = updatedPath)
+        }
+    }
+
+    fun setRouteTrackingState(recording: Boolean) {
         val nowTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
         _activeDraft.update { current ->
             if (current == null) return@update null
@@ -501,11 +716,10 @@ class RouteRepository(context: Context? = null) {
                 current.trackSegments
             }
             current.copy(
-                isRouteStarted = started,
                 isRecordingGps = recording,
                 trackSegments = closedSegments,
                 activeNavigatingStopId = if (!recording) null else current.activeNavigatingStopId,
-                routeStartedAt = current.routeStartedAt ?: if (started) nowTime else null
+                routeStartedAt = current.routeStartedAt ?: if (recording) nowTime else null
             )
         }
     }
@@ -610,18 +824,6 @@ class RouteRepository(context: Context? = null) {
         }
     }
 
-    fun clearActiveTrack() {
-        _activeDraft.update { current ->
-            current?.copy(
-                trackSegments = emptyList(),
-                actualTrack = emptyList(),
-                activeNavigatingStopId = null,
-                isTrackCombined = false
-            )
-        }
-    }
-
-
     fun saveActiveDraftToHistory() {
         val current = _activeDraft.value ?: return
         val dateStr = SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date())
@@ -651,7 +853,9 @@ class RouteRepository(context: Context? = null) {
             isTrackCombined = current.isTrackCombined || (current.stops.isNotEmpty() && current.stops.all { it.delivered }),
             actualTrack = finalTrack,
             routeStartedAt = current.routeStartedAt,
-            speedLimitMph = current.speedLimitMph
+            speedLimitMph = current.speedLimitMph,
+            restStopCount = current.restStopCount,
+            waitStops = current.waitStops
         )
         _savedRoutes.update { listOf(saved) + it }
     }
@@ -659,20 +863,25 @@ class RouteRepository(context: Context? = null) {
     fun loadSavedRouteIntoDraft(saved: SavedRoute) {
         val fastestIds = saved.stops.map { it.id }
         val path = saved.path.ifEmpty {
-            saved.stops.mapNotNull {
-                if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null
-            }
+            buildRouteCoordinates(saved.startStop, saved.stops, saved.endStop)
         }
         val shortestDist = RoutingService.calculatePathDistanceMeters(
-            RoutingService.optimizeShortestTour(saved.stops).mapNotNull {
-                if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null
-            }
+            buildRouteCoordinates(
+                saved.startStop,
+                RoutingService.optimizeShortestTour(saved.stops, saved.startStop, saved.endStop),
+                saved.endStop
+            )
         )
         val originalDist = RoutingService.calculatePathDistanceMeters(
-            RoutingService.sortOriginalDropOrder(saved.stops).mapNotNull {
-                if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null
-            }
+            buildRouteCoordinates(
+                saved.startStop,
+                RoutingService.sortOriginalDropOrder(saved.stops),
+                saved.endStop
+            )
         )
+        val restoredWaitStops = saved.waitStops.ifEmpty {
+            RoutingService.generateQuietWaitStops(saved.stops, saved.restStopCount)
+        }
 
         _activeDraft.value = RouteDraft(
             id = saved.id,
@@ -694,6 +903,8 @@ class RouteRepository(context: Context? = null) {
             baseDurationSeconds = saved.durationSeconds,
             departureStartTime = saved.departureStartTime,
             wasDepartureAutoExtracted = true,
+            restStopCount = saved.restStopCount,
+            waitStops = restoredWaitStops,
             alternativeRoutes = listOf(
                 AlternativeRouteOption("fastest", "Fastest Flow", "Fastest", "Optimized by travel time", saved.distanceMeters, saved.durationSeconds),
                 AlternativeRouteOption("shortest", "Shortest Miles", "Shortest", "Minimizes road odometer", shortestDist, shortestDist / 390.0 * 60.0),
@@ -713,7 +924,10 @@ class RouteRepository(context: Context? = null) {
     }
 
     fun updatePreferences(prefs: MapPreferences) {
-        val sanitized = prefs.copy(gpsIntervalSeconds = prefs.gpsIntervalSeconds.coerceIn(1, 5))
+        val sanitized = prefs.copy(
+            gpsIntervalSeconds = prefs.gpsIntervalSeconds.coerceIn(1, 5),
+            defaultRestStopCount = prefs.defaultRestStopCount.coerceIn(0, 4)
+        )
         _preferences.value = sanitized
         sharedPrefs?.edit()
             ?.putString("default_nav_app", sanitized.defaultNavApp)

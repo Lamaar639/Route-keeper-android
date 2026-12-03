@@ -247,5 +247,134 @@ class RoutingServiceTest {
         assertEquals("Actual GPS + Historic", oxfordSlowSeg.source)
         assertEquals(TrafficLevel.SEVERE, oxfordSlowSeg.trafficLevel)
         assertEquals(Coordinate(51.5033, -0.1276), result.path.first())
+        assertFalse(result.trafficSummary.contains("OSM", ignoreCase = true))
+        assertFalse(result.trafficSummary.contains("OSRM", ignoreCase = true))
+        assertFalse(result.trafficSummary.contains("open-source", ignoreCase = true))
+    }
+
+    @Test
+    fun `off-peak hours classify normal streets and major junctions as CLEAR instead of stuck busy`() {
+        val lateEveningFactor = RoutingService.computeHistoricCongestionFactor(
+            roadLabel = "High Street",
+            freeFlowMph = 28f,
+            intersectionDensity = 4,
+            clockMinutes = 21 * 60 + 30
+        )
+        val midMorningResidentialFactor = RoutingService.computeHistoricCongestionFactor(
+            roadLabel = "Maple Close",
+            freeFlowMph = 20f,
+            intersectionDensity = 2,
+            clockMinutes = 8 * 60 + 30
+        )
+        val rushHourArterialFactor = RoutingService.computeHistoricCongestionFactor(
+            roadLabel = "Oxford Street",
+            freeFlowMph = 28f,
+            intersectionDensity = 5,
+            clockMinutes = 17 * 60 + 30
+        )
+        val midMorningArterialFactor = RoutingService.computeHistoricCongestionFactor(
+            roadLabel = "Oxford Street",
+            freeFlowMph = 28f,
+            intersectionDensity = 5,
+            clockMinutes = 10 * 60 + 30
+        )
+
+        assertEquals(TrafficLevel.CLEAR, RoutingService.classifyTrafficLevel(lateEveningFactor))
+        assertEquals(TrafficLevel.CLEAR, RoutingService.classifyTrafficLevel(midMorningResidentialFactor))
+        assertEquals(TrafficLevel.CLEAR, RoutingService.classifyTrafficLevel(midMorningArterialFactor))
+        assertTrue(rushHourArterialFactor < midMorningArterialFactor)
+        assertTrue(RoutingService.classifyTrafficLevel(rushHourArterialFactor) >= TrafficLevel.BUSY)
+    }
+
+    @Test
+    fun `parseOsrmRouteResponse uses legStartClockMinutes so late evening legs stay clear and ignore morning GPS rush samples`() {
+        val osrmJson = """
+            {
+              "code": "Ok",
+              "routes": [
+                {
+                  "distance": 500.0,
+                  "duration": 95.0,
+                  "legs": [
+                    {
+                      "steps": [
+                        {
+                          "distance": 60.0,
+                          "duration": 18.0,
+                          "name": "High Street",
+                          "maneuver": { "type": "turn", "modifier": "right" },
+                          "intersections": [ {}, {} ],
+                          "geometry": {
+                            "type": "LineString",
+                            "coordinates": [
+                              [-0.1276, 51.5033],
+                              [-0.1270, 51.5038]
+                            ]
+                          }
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        // A slow GPS sample recorded at 08:30 morning rush must NOT darken a 21:30 evening leg
+        val morningRushGps = listOf(
+            GpsBreadcrumb(
+                id = "gps-am",
+                timestampMs = 1000L,
+                timeLabel = "08:30:00",
+                latitude = 51.5035,
+                longitude = -0.1273,
+                speedMps = 1.5f,
+                speedMph = 3.4f,
+                speedKmh = 5.4f,
+                speedLimitMph = 30f
+            )
+        )
+
+        val eveningResult = RoutingService.parseOsrmRouteResponse(
+            jsonBody = osrmJson,
+            baseClockMinutes = 21 * 60 + 30,
+            historicalBreadcrumbs = morningRushGps,
+            legStartClockMinutes = listOf(21 * 60 + 30)
+        )!!
+
+        assertEquals(TrafficLevel.CLEAR, eveningResult.trafficSegments.first().trafficLevel)
+        assertEquals("Road Profile + Time", eveningResult.trafficSegments.first().source)
+    }
+
+    @Test
+    fun `optimizeTour and calculateEndReturnEta incorporate start and end depot locations`() {
+        val northDepot = makeStop("start", 51.5300, -0.1250)
+        val southDepot = makeStop("end", 51.4850, -0.1250)
+        val southDrop = makeStop("south", 51.4900, -0.1250)
+        val northDrop = makeStop("north", 51.5250, -0.1250)
+
+        // Start near North Depot -> visit North Drop first, then South Drop before End Depot
+        val optimized = RoutingService.optimizeTour(
+            stops = listOf(southDrop, northDrop),
+            departureStartTime = "09:00",
+            startStop = northDepot,
+            endStop = southDepot
+        )
+        assertEquals(listOf("north", "south"), optimized.map { it.id })
+
+        val scheduled = RoutingService.calculateSchedule(
+            stops = optimized,
+            departureStartTime = "09:00",
+            startStop = northDepot
+        )
+        val returnEta = RoutingService.calculateEndReturnEta(
+            stops = scheduled,
+            endStop = southDepot,
+            departureStartTime = "09:00",
+            startStop = northDepot
+        )
+        assertNotNull(returnEta)
+        assertTrue(returnEta!! > scheduled.last().estimatedArrival!!)
     }
 }
+

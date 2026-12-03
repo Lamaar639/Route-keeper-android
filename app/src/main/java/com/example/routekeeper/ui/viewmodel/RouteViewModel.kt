@@ -13,7 +13,7 @@ import com.example.routekeeper.data.model.DeliveryTimeWindow
 import com.example.routekeeper.data.model.GeocodeStatus
 import com.example.routekeeper.data.model.GpsBreadcrumb
 import com.example.routekeeper.data.model.MapPreferences
-import com.example.routekeeper.data.model.OpenTrafficReport
+import com.example.routekeeper.data.model.QuietWaitStop
 import com.example.routekeeper.data.model.RouteDraft
 import com.example.routekeeper.data.model.RoutingMode
 import com.example.routekeeper.data.model.SavedRoute
@@ -69,13 +69,16 @@ data class DriverProgressSummary(
     val speedLimitMph: Float = 30f,
     val latestRoadName: String? = null,
     val stops: List<DeliveryStop> = emptyList(),
+    val startStop: DeliveryStop? = null,
+    val endStop: DeliveryStop? = null,
     val plannedPath: List<Coordinate> = emptyList(),
     val actualTrack: List<GpsBreadcrumb> = emptyList(),
     val plannedDistanceMeters: Double = 0.0,
     val actualDistanceMeters: Double = 0.0,
     val maxSpeedMph: Float = 0f,
     val avgSpeedMph: Float = 0f,
-    val speedingEventsCount: Int = 0
+    val speedingEventsCount: Int = 0,
+    val waitStops: List<QuietWaitStop> = emptyList()
 )
 
 enum class LiveImportPhase {
@@ -106,12 +109,6 @@ data class CapturedRoutePhoto(
     val displayName: String,
     val orientationLabel: String
 )
-
-sealed interface OpenTrafficUiState {
-    data object Idle : OpenTrafficUiState
-    data object Loading : OpenTrafficUiState
-    data class Ready(val report: OpenTrafficReport) : OpenTrafficUiState
-}
 
 class RouteViewModel(
     application: Application
@@ -170,9 +167,12 @@ class RouteViewModel(
                 startedAt = matchedSaved.routeStartedAt,
                 speedLimit = matchedSaved.speedLimitMph,
                 stops = matchedSaved.stops,
+                startStop = matchedSaved.startStop,
+                endStop = matchedSaved.endStop,
                 plannedPath = matchedSaved.path,
                 actualTrack = matchedSaved.actualTrack,
-                plannedDistance = matchedSaved.distanceMeters
+                plannedDistance = matchedSaved.distanceMeters,
+                waitStops = matchedSaved.waitStops
             )
         } else if (draft != null) {
             buildProgressSummary(
@@ -186,9 +186,12 @@ class RouteViewModel(
                 startedAt = draft.routeStartedAt,
                 speedLimit = draft.speedLimitMph,
                 stops = draft.stops,
+                startStop = draft.startStop,
+                endStop = draft.endStop,
                 plannedPath = draft.path,
                 actualTrack = draft.actualTrack,
-                plannedDistance = draft.distanceMeters
+                plannedDistance = draft.distanceMeters,
+                waitStops = draft.waitStops
             )
         } else {
             DriverProgressSummary()
@@ -239,10 +242,14 @@ class RouteViewModel(
     private var optimizeJob: Job? = null
     private var roadRouteJob: Job? = null
     private var liveImportJob: Job? = null
+    private var draftGeocodeJob: Job? = null
     private var openTrafficJob: Job? = null
 
-    private val _openTrafficState = MutableStateFlow<OpenTrafficUiState>(OpenTrafficUiState.Idle)
-    val openTrafficState: StateFlow<OpenTrafficUiState> = _openTrafficState.asStateFlow()
+    private val _isBackgroundGeocoding = MutableStateFlow(false)
+    val isBackgroundGeocoding: StateFlow<Boolean> = _isBackgroundGeocoding.asStateFlow()
+
+    private val _backgroundGeocodeProgress = MutableStateFlow<String?>(null)
+    val backgroundGeocodeProgress: StateFlow<String?> = _backgroundGeocodeProgress.asStateFlow()
 
     // Direct Shared PDF & Manifest Editor State
     private val _manifestInputText = MutableStateFlow("")
@@ -304,8 +311,6 @@ class RouteViewModel(
                 reconfigureActiveGpsForCurrentSettings(saverActive)
             }
         }
-        // Upgrade default sample draft immediately from point-to-point to real road-following navigation & traffic
-        refreshRoadNavigationForCurrentDraft()
     }
 
     val filteredStops: StateFlow<List<DeliveryStop>> = combine(activeDraft, searchQuery) { draft, query ->
@@ -358,9 +363,12 @@ class RouteViewModel(
         startedAt: String?,
         speedLimit: Float,
         stops: List<DeliveryStop>,
+        startStop: DeliveryStop? = null,
+        endStop: DeliveryStop? = null,
         plannedPath: List<Coordinate>,
         actualTrack: List<GpsBreadcrumb>,
-        plannedDistance: Double
+        plannedDistance: Double,
+        waitStops: List<QuietWaitStop> = emptyList()
     ): DriverProgressSummary {
         val actualCoords = actualTrack.map { Coordinate(it.latitude, it.longitude) }
         val actualDist = RoutingService.calculatePathDistanceMeters(actualCoords)
@@ -382,13 +390,16 @@ class RouteViewModel(
             speedLimitMph = latestLimit,
             latestRoadName = latestRoad,
             stops = stops,
+            startStop = startStop,
+            endStop = endStop,
             plannedPath = plannedPath,
             actualTrack = actualTrack,
             plannedDistanceMeters = plannedDistance,
             actualDistanceMeters = actualDist,
             maxSpeedMph = maxSpeed,
             avgSpeedMph = avgSpeed,
-            speedingEventsCount = speedingEvents
+            speedingEventsCount = speedingEvents,
+            waitStops = waitStops
         )
     }
 
@@ -513,7 +524,7 @@ class RouteViewModel(
                     onStatusUpdate = { status -> _gpsStatusMessage.value = status }
                 )
             }
-            repository.setRouteTrackingState(started = true, recording = true)
+            repository.setRouteTrackingState(recording = true)
             val modeDesc = if (saverActive) "Battery Saver ${effectiveInterval}s" else "${effectiveInterval}s · OSM limits"
             _gpsStatusMessage.value = "Background GPS ($modeDesc) active"
             true
@@ -619,6 +630,9 @@ class RouteViewModel(
     fun importSharedPdfUri(uri: Uri) {
         if (_isImportingPdf.value) return
         liveImportJob?.cancel()
+        draftGeocodeJob?.cancel()
+        _isBackgroundGeocoding.value = false
+        _backgroundGeocodeProgress.value = null
         liveImportJob = viewModelScope.launch {
             _isImportingPdf.value = true
             _pdfImportError.value = null
@@ -809,6 +823,9 @@ class RouteViewModel(
         if (uris.isEmpty() || _isImportingPdf.value) return
         _isCameraCaptureDialogOpen.value = false
         liveImportJob?.cancel()
+        draftGeocodeJob?.cancel()
+        _isBackgroundGeocoding.value = false
+        _backgroundGeocodeProgress.value = null
         liveImportJob = viewModelScope.launch {
             _isImportingPdf.value = true
             _pdfImportError.value = null
@@ -966,9 +983,22 @@ class RouteViewModel(
     }
 
     fun cancelLiveImport() {
+        val state = _liveImportState.value
         liveImportJob?.cancel()
         _isImportingPdf.value = false
-        _liveImportState.value = LiveImportState()
+        if (state.stops.isNotEmpty()) {
+            // Preserve parsed stops & keep locating remaining addresses in background even if user leaves this screen
+            createOrReplaceDraftFromStops(
+                stops = state.stops,
+                sourceName = state.sourceName.ifBlank { "PDF Manifest" },
+                customRouteName = state.customRouteName,
+                extractedDeparture = state.extractedDeparture
+            )
+            _liveImportState.value = LiveImportState()
+            startBackgroundGeocodingForActiveDraft()
+        } else {
+            _liveImportState.value = LiveImportState()
+        }
     }
 
     fun finalizeLiveImportToReview(): Boolean {
@@ -983,7 +1013,55 @@ class RouteViewModel(
             extractedDeparture = state.extractedDeparture
         )
         _liveImportState.value = LiveImportState()
+        startBackgroundGeocodingForActiveDraft()
         return true
+    }
+
+    fun startBackgroundGeocodingForActiveDraft() {
+        val draft = activeDraft.value ?: return
+        val pendingStops = draft.stops.filter {
+            it.geocodeStatus == GeocodeStatus.PENDING ||
+                (it.latitude == null && it.longitude == null && it.geocodeStatus != GeocodeStatus.NOT_FOUND)
+        }
+        if (pendingStops.isEmpty()) {
+            _isBackgroundGeocoding.value = false
+            _backgroundGeocodeProgress.value = null
+            return
+        }
+
+        val targetDraftId = draft.id
+        draftGeocodeJob?.cancel()
+        draftGeocodeJob = viewModelScope.launch {
+            _isBackgroundGeocoding.value = true
+            val initialPinned = draft.stops.count { it.latitude != null && it.longitude != null }
+            _backgroundGeocodeProgress.value =
+                "Locating stops in background ($initialPinned/${draft.stops.size} pinned)..."
+            try {
+                RoutingService.geocodeStopsStreaming(
+                    stops = pendingStops,
+                    context = getApplication(),
+                    onStopUpdated = { _, updatedStop, _ ->
+                        repository.updateStopGeocodeIfDraftMatches(targetDraftId, updatedStop)
+                        val cur = activeDraft.value
+                        if (cur != null && cur.id == targetDraftId) {
+                            val pinned = cur.stops.count { it.latitude != null && it.longitude != null }
+                            val resolved = cur.stops.count { it.geocodeStatus != GeocodeStatus.PENDING }
+                            _backgroundGeocodeProgress.value =
+                                "Locating stops in background ($pinned/$resolved pinned of ${cur.stops.size})..."
+                        }
+                    }
+                )
+                val finalDraft = activeDraft.value
+                if (finalDraft != null && finalDraft.id == targetDraftId) {
+                    if (locatedWaypointsCount(finalDraft) >= 2 && finalDraft.routingMode != RoutingMode.NOT_PLANNED) {
+                        refreshRoadNavigationForCurrentDraft()
+                    }
+                }
+            } finally {
+                _isBackgroundGeocoding.value = false
+                _backgroundGeocodeProgress.value = null
+            }
+        }
     }
 
     fun retryLiveImportPin(stopId: String) {
@@ -1051,26 +1129,35 @@ class RouteViewModel(
         val parsed = DeliveryParser.parseDeliveryList(text)
             .map { it.copy(delivered = false, deliveredAt = null) }
         val extractedDeparture = DeliveryParser.extractDepartureTime(text)
-        return createOrReplaceDraftFromStops(
+        val draft = createOrReplaceDraftFromStops(
             stops = parsed,
             sourceName = sourceName,
             customRouteName = customRouteName,
             extractedDeparture = extractedDeparture
         )
+        if (parsed.isNotEmpty()) {
+            startBackgroundGeocodingForActiveDraft()
+        }
+        return draft
+    }
+
+    private fun locatedWaypointsCount(draft: RouteDraft): Int {
+        return draft.stops.count { it.latitude != null && it.longitude != null } +
+            (if (draft.startStop?.latitude != null && draft.startStop.longitude != null) 1 else 0) +
+            (if (draft.endStop?.latitude != null && draft.endStop.longitude != null) 1 else 0)
     }
 
     fun updateDraftDepartureTime(time: String) {
         repository.updateDraftDepartureTime(time)
         val draft = activeDraft.value
-        if (draft != null && draft.stops.count { it.latitude != null && it.longitude != null } >= 2) {
+        if (draft != null && locatedWaypointsCount(draft) >= 2) {
             refreshRoadNavigationForCurrentDraft()
         }
     }
 
     fun refreshRoadNavigationForCurrentDraft() {
         val currentDraft = activeDraft.value ?: return
-        val locatedCount = currentDraft.stops.count { it.latitude != null && it.longitude != null }
-        if (locatedCount < 2) return
+        if (locatedWaypointsCount(currentDraft) < 2) return
 
         roadRouteJob?.cancel()
         val expectedDraftId = currentDraft.id
@@ -1081,7 +1168,9 @@ class RouteViewModel(
                 val roadNav = RoutingService.fetchRoadNavigationRoute(
                     stops = currentDraft.stops,
                     departureStartTime = currentDraft.departureStartTime,
-                    historicalBreadcrumbs = repository.getAllHistoricalBreadcrumbs()
+                    historicalBreadcrumbs = repository.getAllHistoricalBreadcrumbs(),
+                    startStop = currentDraft.startStop,
+                    endStop = currentDraft.endStop
                 )
                 repository.applyRoadNavigationResult(
                     draftId = expectedDraftId,
@@ -1097,64 +1186,72 @@ class RouteViewModel(
 
     fun refreshOpenTrafficSummary() {
         val currentDraft = activeDraft.value ?: return
-        val locatedCount = currentDraft.stops.count { it.latitude != null && it.longitude != null }
-        if (locatedCount == 0) {
-            _openTrafficState.value = OpenTrafficUiState.Idle
-            return
+        val corridorStops = buildList {
+            currentDraft.startStop?.let { add(it) }
+            addAll(currentDraft.stops)
+            currentDraft.endStop?.let { add(it) }
         }
+        val locatedCount = corridorStops.count { it.latitude != null && it.longitude != null }
+        if (locatedCount == 0) return
 
         openTrafficJob?.cancel()
         val expectedDraftId = currentDraft.id
         val expectedModeId = currentDraft.selectedAlternativeId
-        val modeLabel = currentDraft.alternativeRoutes
-            .find { it.id == expectedModeId }?.title ?: expectedModeId.replaceFirstChar { it.uppercase() }
 
         openTrafficJob = viewModelScope.launch {
-            _openTrafficState.value = OpenTrafficUiState.Loading
             try {
                 val report = OpenTrafficService.analyzeRouteCorridor(
-                    stops = currentDraft.stops,
+                    stops = corridorStops,
                     trafficSegments = currentDraft.trafficSegments,
                     routeSteps = currentDraft.routeSteps,
-                    departureTime = currentDraft.departureStartTime,
-                    routeModeLabel = modeLabel
+                    departureTime = currentDraft.departureStartTime
                 )
                 repository.applyOpenTrafficReport(
                     draftId = expectedDraftId,
                     expectedModeId = expectedModeId,
                     report = report
                 )
-                _openTrafficState.value = OpenTrafficUiState.Ready(report)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (_: Exception) {
                 val offlineReport = OpenTrafficService.buildTrafficReport(
-                    stops = currentDraft.stops,
+                    stops = corridorStops,
                     trafficSegments = currentDraft.trafficSegments,
                     routeSteps = currentDraft.routeSteps,
                     osmScan = com.example.routekeeper.data.service.OsmCorridorScan(),
-                    departureTime = currentDraft.departureStartTime,
-                    routeModeLabel = modeLabel
+                    departureTime = currentDraft.departureStartTime
                 )
                 repository.applyOpenTrafficReport(
                     draftId = expectedDraftId,
                     expectedModeId = expectedModeId,
                     report = offlineReport
                 )
-                _openTrafficState.value = OpenTrafficUiState.Ready(offlineReport)
             }
         }
     }
 
     fun optimizeRoute(departureTime: String = "09:00", dwellMinutes: Double = 6.5, restStops: Int = 2) {
-        val currentDraft = activeDraft.value ?: return
+        val initialDraft = activeDraft.value ?: return
+        draftGeocodeJob?.cancel()
+        _isBackgroundGeocoding.value = false
+        _backgroundGeocodeProgress.value = null
         optimizeJob?.cancel()
         roadRouteJob?.cancel()
         optimizeJob = viewModelScope.launch {
             _isOptimizing.value = true
             _isFetchingRoadRoute.value = true
             try {
+                val currentDraft = activeDraft.value?.takeIf { it.id == initialDraft.id } ?: initialDraft
                 _optimizingStep.value = "Geocoding delivery stops..."
+
+                val resolvedStart = currentDraft.startStop?.let { st ->
+                    if (st.latitude != null && st.longitude != null) st
+                    else runCatching { RoutingService.geocodeStop(st, getApplication()) }.getOrDefault(st)
+                }
+                val resolvedEnd = currentDraft.endStop?.let { en ->
+                    if (en.latitude != null && en.longitude != null) en
+                    else runCatching { RoutingService.geocodeStop(en, getApplication()) }.getOrDefault(en)
+                }
 
                 val previousStops = currentDraft.stops
                 val geocoded = RoutingService.geocodeStopsWithConsensus(
@@ -1163,14 +1260,26 @@ class RouteViewModel(
                     onProgress = { step -> _optimizingStep.value = step }
                 )
 
+                val latestAfterGeocode = activeDraft.value?.takeIf { it.id == currentDraft.id } ?: currentDraft
+                val effectiveStart = when {
+                    latestAfterGeocode.startStop == null -> null
+                    latestAfterGeocode.startStop.id == resolvedStart?.id -> resolvedStart
+                    else -> latestAfterGeocode.startStop
+                }
+                val effectiveEnd = when {
+                    latestAfterGeocode.endStop == null -> null
+                    latestAfterGeocode.endStop.id == resolvedEnd?.id -> resolvedEnd
+                    else -> latestAfterGeocode.endStop
+                }
+
                 _optimizingStep.value = "Optimizing delivery sequence for booked slots..."
                 val optimizedTour = RoutingService.preserveDeliveryStates(
                     targetStops = RoutingService.optimizeTour(
                         stops = geocoded,
                         departureStartTime = departureTime,
                         defaultDwellMinutes = dwellMinutes,
-                        startStop = currentDraft.startStop,
-                        endStop = currentDraft.endStop
+                        startStop = effectiveStart,
+                        endStop = effectiveEnd
                     ),
                     previousStops = previousStops
                 )
@@ -1180,8 +1289,9 @@ class RouteViewModel(
                     stops = optimizedTour,
                     departureStartTime = departureTime,
                     defaultDwellMinutes = dwellMinutes,
-                    startStop = currentDraft.startStop,
-                    endStop = currentDraft.endStop
+                    startStop = effectiveStart,
+                    endStop = effectiveEnd,
+                    restStopCount = restStops
                 )
 
                 _optimizingStep.value = "Building road-following navigation route & traffic overlay..."
@@ -1189,22 +1299,33 @@ class RouteViewModel(
                     stops = scheduled,
                     departureStartTime = departureTime,
                     historicalBreadcrumbs = repository.getAllHistoricalBreadcrumbs(),
-                    startStop = currentDraft.startStop,
-                    endStop = currentDraft.endStop
+                    startStop = effectiveStart,
+                    endStop = effectiveEnd
                 )
                 val path = roadNav.path.ifEmpty {
-                    scheduled.filter { it.latitude != null && it.longitude != null }
-                        .map { Coordinate(it.latitude!!, it.longitude!!) }
+                    buildList {
+                        effectiveStart?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                        scheduled.forEach { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                        effectiveEnd?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                    }
                 }
                 val distance = if (roadNav.distanceMeters > 0.0) roadNav.distanceMeters else RoutingService.calculatePathDistanceMeters(path)
                 val duration = if (roadNav.durationSeconds > 0.0) roadNav.durationSeconds else (distance / 416.0 * 60.0)
-                val waitStops = RoutingService.generateQuietWaitStops(scheduled, restStops)
+                val waitStops = RoutingService.generateQuietWaitStops(scheduled, restStops, dwellMinutes)
 
-                val shortestCoords = RoutingService.optimizeShortestTour(scheduled)
-                    .mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
+                val shortestCoords = buildList {
+                    effectiveStart?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                    RoutingService.optimizeShortestTour(scheduled, effectiveStart, effectiveEnd)
+                        .forEach { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                    effectiveEnd?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                }
                 val shortestDist = RoutingService.calculatePathDistanceMeters(shortestCoords)
-                val originalCoords = RoutingService.sortOriginalDropOrder(scheduled)
-                    .mapNotNull { if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null }
+                val originalCoords = buildList {
+                    effectiveStart?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                    RoutingService.sortOriginalDropOrder(scheduled)
+                        .forEach { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                    effectiveEnd?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                }
                 val originalDist = RoutingService.calculatePathDistanceMeters(originalCoords)
 
                 val alternatives = listOf(
@@ -1215,6 +1336,8 @@ class RouteViewModel(
 
                 val latestLiveDraft = activeDraft.value?.takeIf { it.id == currentDraft.id } ?: currentDraft
                 val updatedDraft = latestLiveDraft.copy(
+                    startStop = effectiveStart,
+                    endStop = effectiveEnd,
                     stops = RoutingService.preserveDeliveryStates(scheduled, latestLiveDraft.stops),
                     baseFastestOrderIds = scheduled.map { it.id },
                     path = path,
@@ -1328,79 +1451,116 @@ class RouteViewModel(
                     endStop = updatedDraft.endStop
                 )
                 repository.updateDraftStops(scheduled)
+                if (locatedWaypointsCount(activeDraft.value ?: updatedDraft) >= 2) {
+                    refreshRoadNavigationForCurrentDraft()
+                }
             }
         }
     }
 
     fun setStartPoint(name: String, address: String, lat: Double? = null, lon: Double? = null) {
         viewModelScope.launch {
-            var stop = DeliveryStop(
+            if (activeDraft.value == null) {
+                createEmptyCustomRoute()
+            }
+            val targetDraft = activeDraft.value ?: return@launch
+            val initialStop = DeliveryStop(
                 id = "start_depot_${UUID.randomUUID()}",
                 name = name.ifBlank { "Start Depot / Origin" },
                 phone = "",
-                address = address,
+                address = address.trim(),
                 latitude = lat,
                 longitude = lon,
                 geocodeStatus = if (lat != null && lon != null) GeocodeStatus.LOCATED else GeocodeStatus.PENDING
             )
-            if (stop.latitude == null || stop.longitude == null) {
-                try {
-                    stop = RoutingService.geocodeStop(stop, getApplication())
-                } catch (_: Exception) {}
+            // Persist immediately so switching screens or adding stops never loses the start point
+            repository.updateStartPoint(initialStop)
+
+            if (initialStop.latitude == null || initialStop.longitude == null) {
+                val geocoded = runCatching { RoutingService.geocodeStop(initialStop, getApplication()) }
+                    .getOrDefault(initialStop.copy(geocodeStatus = GeocodeStatus.NOT_FOUND))
+                repository.updateStartPointIfMatches(targetDraft.id, initialStop.id, geocoded)
             }
-            repository.updateStartAndEndPoints(startStop = stop, endStop = activeDraft.value?.endStop)
-            val draft = activeDraft.value
-            if (draft != null) {
-                optimizeRoute(draft.departureStartTime, draft.defaultDwellMinutes, draft.restStopCount)
+
+            val draft = activeDraft.value ?: return@launch
+            if (draft.id == targetDraft.id) {
+                if (draft.stops.size >= 2) {
+                    optimizeRoute(draft.departureStartTime, draft.defaultDwellMinutes, draft.restStopCount)
+                } else if (locatedWaypointsCount(draft) >= 2) {
+                    refreshRoadNavigationForCurrentDraft()
+                }
             }
         }
     }
 
     fun setEndPoint(name: String, address: String, lat: Double? = null, lon: Double? = null) {
         viewModelScope.launch {
-            var stop = DeliveryStop(
+            if (activeDraft.value == null) {
+                createEmptyCustomRoute()
+            }
+            val targetDraft = activeDraft.value ?: return@launch
+            val initialStop = DeliveryStop(
                 id = "end_depot_${UUID.randomUUID()}",
                 name = name.ifBlank { "End Point / Return Depot" },
                 phone = "",
-                address = address,
+                address = address.trim(),
                 latitude = lat,
                 longitude = lon,
                 geocodeStatus = if (lat != null && lon != null) GeocodeStatus.LOCATED else GeocodeStatus.PENDING
             )
-            if (stop.latitude == null || stop.longitude == null) {
-                try {
-                    stop = RoutingService.geocodeStop(stop, getApplication())
-                } catch (_: Exception) {}
+            // Persist immediately so switching screens or adding stops never loses the end point
+            repository.updateEndPoint(initialStop)
+
+            if (initialStop.latitude == null || initialStop.longitude == null) {
+                val geocoded = runCatching { RoutingService.geocodeStop(initialStop, getApplication()) }
+                    .getOrDefault(initialStop.copy(geocodeStatus = GeocodeStatus.NOT_FOUND))
+                repository.updateEndPointIfMatches(targetDraft.id, initialStop.id, geocoded)
             }
-            repository.updateStartAndEndPoints(startStop = activeDraft.value?.startStop, endStop = stop)
-            val draft = activeDraft.value
-            if (draft != null) {
-                optimizeRoute(draft.departureStartTime, draft.defaultDwellMinutes, draft.restStopCount)
+
+            val draft = activeDraft.value ?: return@launch
+            if (draft.id == targetDraft.id) {
+                if (draft.stops.size >= 2) {
+                    optimizeRoute(draft.departureStartTime, draft.defaultDwellMinutes, draft.restStopCount)
+                } else if (locatedWaypointsCount(draft) >= 2) {
+                    refreshRoadNavigationForCurrentDraft()
+                }
             }
         }
     }
 
     fun clearStartPoint() {
-        repository.updateStartAndEndPoints(startStop = null, endStop = activeDraft.value?.endStop)
+        repository.updateStartPoint(null)
         val draft = activeDraft.value
         if (draft != null) {
-            optimizeRoute(draft.departureStartTime, draft.defaultDwellMinutes, draft.restStopCount)
+            if (draft.stops.size >= 2) {
+                optimizeRoute(draft.departureStartTime, draft.defaultDwellMinutes, draft.restStopCount)
+            } else if (locatedWaypointsCount(draft) >= 2) {
+                refreshRoadNavigationForCurrentDraft()
+            }
         }
     }
 
     fun clearEndPoint() {
-        repository.updateStartAndEndPoints(startStop = activeDraft.value?.startStop, endStop = null)
+        repository.updateEndPoint(null)
         val draft = activeDraft.value
         if (draft != null) {
-            optimizeRoute(draft.departureStartTime, draft.defaultDwellMinutes, draft.restStopCount)
+            if (draft.stops.size >= 2) {
+                optimizeRoute(draft.departureStartTime, draft.defaultDwellMinutes, draft.restStopCount)
+            } else if (locatedWaypointsCount(draft) >= 2) {
+                refreshRoadNavigationForCurrentDraft()
+            }
         }
     }
 
     fun removeDeliveryStop(stopId: String) {
         repository.removeDeliveryStop(stopId)
         val draft = activeDraft.value
-        if (draft != null && draft.stops.isNotEmpty()) {
-            optimizeRoute(draft.departureStartTime, draft.defaultDwellMinutes, draft.restStopCount)
+        if (draft != null) {
+            if (draft.stops.size >= 2) {
+                optimizeRoute(draft.departureStartTime, draft.defaultDwellMinutes, draft.restStopCount)
+            } else if (locatedWaypointsCount(draft) >= 2) {
+                refreshRoadNavigationForCurrentDraft()
+            }
         }
     }
 
@@ -1442,9 +1602,6 @@ class RouteViewModel(
             route.isTrackCombined -> "All stops done · ${route.trackSegments.size} segments combined (${route.actualTrack.size} pts)"
             route.actualTrack.isNotEmpty() -> "${route.actualTrack.size} saved GPS pts · Tap Navigate to resume"
             else -> "Tap Navigate on any stop to auto-record GPS & speed"
-        }
-        if (route.openTrafficReport != null) {
-            _openTrafficState.value = OpenTrafficUiState.Ready(route.openTrafficReport)
         }
         if (route.trafficSegments.isEmpty() || route.path.size <= route.stops.size) {
             refreshRoadNavigationForCurrentDraft()

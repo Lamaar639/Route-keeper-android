@@ -34,14 +34,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
-import androidx.compose.material.icons.filled.Construction
-import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Movie
@@ -50,14 +51,14 @@ import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
-import androidx.compose.material.icons.filled.Traffic
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.ViewList
+import androidx.compose.material.icons.filled.Warehouse
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -88,6 +89,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -96,13 +98,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.model.GeocodeStatus
-import com.example.routekeeper.data.model.OpenTrafficReport
-import com.example.routekeeper.data.model.TrafficLevel
 import com.example.routekeeper.data.service.RoutingService
+import com.example.routekeeper.ui.components.AddDeliveryDialog
 import com.example.routekeeper.ui.components.InteractiveRouteMapCard
+import com.example.routekeeper.ui.components.SetStartEndPointDialog
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.util.rememberRouteHapticController
-import com.example.routekeeper.ui.viewmodel.OpenTrafficUiState
 import com.example.routekeeper.ui.viewmodel.RouteViewModel
 
 @Composable
@@ -124,9 +125,10 @@ fun ActiveRouteScreen(
     val gpsStatusMessage by viewModel.gpsStatusMessage.collectAsState()
     val isOptimizing by viewModel.isOptimizing.collectAsState()
     val optimizingStep by viewModel.optimizingStep.collectAsState()
+    val isBackgroundGeocoding by viewModel.isBackgroundGeocoding.collectAsState()
+    val backgroundGeocodeProgress by viewModel.backgroundGeocodeProgress.collectAsState()
     val isFetchingRoadRoute by viewModel.isFetchingRoadRoute.collectAsState()
     val isBatterySaverActive by viewModel.isBatterySaverActive.collectAsState()
-    val openTrafficState by viewModel.openTrafficState.collectAsState()
     val colors = RouteTheme.colors
     val haptics = rememberRouteHapticController()
 
@@ -134,6 +136,8 @@ fun ActiveRouteScreen(
     var pendingNavigationStop by remember { mutableStateOf<DeliveryStop?>(null) }
     var selectedMapStopId by remember { mutableStateOf<String?>(null) }
     var mapFocusToken by remember { mutableIntStateOf(0) }
+    var showAddRolledModal by remember { mutableStateOf(false) }
+    var showStartEndModal by remember { mutableStateOf<Boolean?>(null) }
 
     LaunchedEffect(draft?.id) {
         selectedMapStopId = null
@@ -348,8 +352,8 @@ fun ActiveRouteScreen(
             }
         }
 
-        // Optimization / Geocoding progress banner while stops are being geocoded in background
-        if (isOptimizing) {
+        // Optimization / Background Geocoding progress banner while stops are being geocoded in background
+        if (isOptimizing || isBackgroundGeocoding) {
             item {
                 Card(
                     modifier = Modifier
@@ -372,7 +376,11 @@ fun ActiveRouteScreen(
                         )
                         Spacer(modifier = Modifier.width(10.dp))
                         Text(
-                            text = optimizingStep.ifBlank { "Optimizing route..." },
+                            text = if (isOptimizing) {
+                                optimizingStep.ifBlank { "Optimizing route..." }
+                            } else {
+                                backgroundGeocodeProgress ?: "Locating remaining addresses in background..."
+                            },
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = colors.onAccentContainer
@@ -677,17 +685,30 @@ fun ActiveRouteScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
 
-                    IconButton(
-                        onClick = onSaveRoute,
+                    OutlinedButton(
+                        onClick = { showAddRolledModal = true },
                         modifier = Modifier
-                            .size(48.dp)
-                            .clip(CircleShape)
-                            .background(colors.accentContainer)
-                            .testTag("save_route_secondary_button")
+                            .height(48.dp)
+                            .testTag("active_route_add_delivery_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, colors.brandPrimary),
+                        contentPadding = PaddingValues(horizontal = 10.dp)
                     ) {
-                        Icon(imageVector = Icons.Default.Bookmark, contentDescription = "Save Route", tint = colors.onAccentContainer, modifier = Modifier.size(20.dp))
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add Delivery or Rolled Order",
+                            tint = colors.brandPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = "Add Drop",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.brandPrimary
+                        )
                     }
                 }
             }
@@ -730,16 +751,77 @@ fun ActiveRouteScreen(
             }
         }
 
-        // Open-Source OSM + OSRM Traffic, Roadworks & Corridor Summary Card
+        // Quick Start / End Point Controls so driver can add or edit Start Depot & End Return anytime
         item {
-            OpenTrafficSummaryCard(
-                state = openTrafficState,
-                fallbackReport = activeDraft.openTrafficReport,
-                onRefresh = { viewModel.refreshOpenTrafficSummary() }
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("active_route_start_end_bar"),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    onClick = { showStartEndModal = true },
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("active_set_start_point_button"),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (activeDraft.startStop != null) Color(0xFF0F766E) else colors.borderSubtle
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Warehouse,
+                        contentDescription = null,
+                        tint = if (activeDraft.startStop != null) Color(0xFF0F766E) else colors.brandPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = activeDraft.startStop?.let { "Start: ${it.name.take(14)}" } ?: "+ Set Start",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (activeDraft.startStop != null) colors.textPrimary else colors.brandPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                OutlinedButton(
+                    onClick = { showStartEndModal = false },
+                    modifier = Modifier
+                        .weight(1f)
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("active_set_end_point_button"),
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        if (activeDraft.endStop != null) Color(0xFF4338CA) else colors.borderSubtle
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Home,
+                        contentDescription = null,
+                        tint = if (activeDraft.endStop != null) Color(0xFF4338CA) else colors.brandPrimary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = activeDraft.endStop?.let { "End: ${it.name.take(14)}" } ?: "+ Set End",
+                        fontSize = 11.5.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = if (activeDraft.endStop != null) colors.textPrimary else colors.brandPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
         }
 
-        // INTERACTIVE MAP VIEW (Road-following OSRM route + OSM road traffic colors + street tiles)
+        // INTERACTIVE MAP VIEW (Road-following route + traffic overlay + street tiles)
         if (viewMode == "map") {
             item {
                 InteractiveRouteMapCard(
@@ -756,7 +838,10 @@ fun ActiveRouteScreen(
                     selectedStopId = selectedMapStopId,
                     focusRequestToken = mapFocusToken,
                     lowDetailMap = isBatterySaverActive,
-                    openTrafficState = openTrafficState,
+                    startStop = activeDraft.startStop,
+                    endStop = activeDraft.endStop,
+                    waitStops = activeDraft.waitStops,
+                    isRecordingGps = activeDraft.isRecordingGps,
                     onSelectStop = { stop -> selectedMapStopId = stop?.id },
                     onOpenStopDetail = { stop -> onNavigateToStopDetail(stop) },
                     onNavigateStop = { stop -> triggerNavigateWithAutoGps(stop) },
@@ -764,8 +849,7 @@ fun ActiveRouteScreen(
                         haptics.onMarkDoneClick(stop.delivered)
                         viewModel.markStopDelivered(stop.id)
                     },
-                    onRetryRoadRoute = { viewModel.refreshRoadNavigationForCurrentDraft() },
-                    onRefreshOpenTraffic = { viewModel.refreshOpenTrafficSummary() }
+                    onRetryRoadRoute = { viewModel.refreshRoadNavigationForCurrentDraft() }
                 )
             }
 
@@ -777,6 +861,23 @@ fun ActiveRouteScreen(
                     fontWeight = FontWeight.Bold,
                     letterSpacing = 0.8.sp,
                     modifier = Modifier.testTag("map_view_deliveries_header")
+                )
+            }
+        }
+
+        // START POINT CARD AT TOP OF DELIVERY DROPS (when Start Depot is set & not filtered out)
+        val startPoint = activeDraft.startStop
+        if (startPoint != null && (searchQuery.isBlank() ||
+                startPoint.name.contains(searchQuery, ignoreCase = true) ||
+                startPoint.address.contains(searchQuery, ignoreCase = true))
+        ) {
+            item(key = "route_start_depot_${startPoint.id}") {
+                DepotEndpointRowCard(
+                    depot = startPoint,
+                    isStart = true,
+                    timeLabel = "Depart ${activeDraft.departureStartTime}",
+                    onEdit = { showStartEndModal = true },
+                    onNavigate = { triggerNavigateWithAutoGps(startPoint) }
                 )
             }
         }
@@ -816,6 +917,75 @@ fun ActiveRouteScreen(
                 }
             )
         }
+
+        // END POINT CARD AT BOTTOM OF DELIVERY DROPS (when End Return Point is set & not filtered out)
+        val endPoint = activeDraft.endStop
+        if (endPoint != null && (searchQuery.isBlank() ||
+                endPoint.name.contains(searchQuery, ignoreCase = true) ||
+                endPoint.address.contains(searchQuery, ignoreCase = true))
+        ) {
+            item(key = "route_end_depot_${endPoint.id}") {
+                val returnEta = remember(activeDraft.stops, endPoint, activeDraft.departureStartTime, activeDraft.defaultDwellMinutes, activeDraft.startStop) {
+                    RoutingService.calculateEndReturnEta(
+                        stops = activeDraft.stops,
+                        endStop = endPoint,
+                        departureStartTime = activeDraft.departureStartTime,
+                        defaultDwellMinutes = activeDraft.defaultDwellMinutes,
+                        startStop = activeDraft.startStop
+                    )
+                }
+                DepotEndpointRowCard(
+                    depot = endPoint,
+                    isStart = false,
+                    timeLabel = returnEta?.let { "ETA $it" } ?: "Return End",
+                    onEdit = { showStartEndModal = false },
+                    onNavigate = { triggerNavigateWithAutoGps(endPoint) }
+                )
+            }
+        }
+    }
+
+    if (showAddRolledModal) {
+        AddDeliveryDialog(
+            initialIsRolledOrder = true,
+            existingStopsCount = activeDraft.stops.size,
+            onDismiss = { showAddRolledModal = false },
+            onConfirmAdd = { name, addr, phone, sTime, eTime, notes, isRolled, lat, lon ->
+                viewModel.addDeliveryStop(
+                    name = name,
+                    address = addr,
+                    phone = phone,
+                    timeslotStart = sTime,
+                    timeslotEnd = eTime,
+                    notes = notes,
+                    isRolledOrder = isRolled,
+                    latitude = lat,
+                    longitude = lon
+                )
+                showAddRolledModal = false
+            }
+        )
+    }
+
+    showStartEndModal?.let { isStart ->
+        SetStartEndPointDialog(
+            isStart = isStart,
+            currentStop = if (isStart) activeDraft.startStop else activeDraft.endStop,
+            otherStop = if (isStart) activeDraft.endStop else activeDraft.startStop,
+            onDismiss = { showStartEndModal = null },
+            onClear = {
+                if (isStart) viewModel.clearStartPoint() else viewModel.clearEndPoint()
+                showStartEndModal = null
+            },
+            onConfirm = { name, addr ->
+                if (isStart) {
+                    viewModel.setStartPoint(name, addr)
+                } else {
+                    viewModel.setEndPoint(name, addr)
+                }
+                showStartEndModal = null
+            }
+        )
     }
 }
 
@@ -966,6 +1136,33 @@ fun StopRowCard(
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                         .testTag("stop_order_id_${stop.id}")
                                 )
+                            }
+                        }
+                        if (stop.isRolledOrder) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = Color(0xFFFEF3C7),
+                                border = BorderStroke(1.dp, Color(0xFFF59E0B)),
+                                modifier = Modifier.testTag("active_stop_rolled_badge_${stop.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Replay,
+                                        contentDescription = null,
+                                        tint = Color(0xFFD97706),
+                                        modifier = Modifier.size(10.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text(
+                                        text = "ROLLED ORDER",
+                                        fontSize = 9.5.sp,
+                                        fontWeight = FontWeight.Black,
+                                        color = Color(0xFF92400E)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1305,15 +1502,19 @@ fun NextStopQuickActionCard(
             .testTag("next_stop_quick_action_card"),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-        border = BorderStroke(1.5.dp, colors.brandPrimary.copy(alpha = 0.55f))
+        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp),
+        border = BorderStroke(
+            1.5.dp,
+            if (isNavigatingNow) colors.navAccent else colors.brandPrimary.copy(alpha = 0.55f)
+        )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Top Meta Row: Next Stop sequence, optional paper drop #, and time window
+            // Top Meta Row: Next Stop sequence, optional rolled badge, and ETA/timeslot
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1335,6 +1536,21 @@ fun NextStopQuickActionCard(
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
+                    if (stop.isRolledOrder) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = Color(0xFFFEF3C7),
+                            border = BorderStroke(1.dp, Color(0xFFF59E0B))
+                        ) {
+                            Text(
+                                text = "ROLLED",
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color(0xFF92400E),
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
                     if (isNavigatingNow) {
                         Surface(
                             shape = RoundedCornerShape(6.dp),
@@ -1351,22 +1567,21 @@ fun NextStopQuickActionCard(
                     }
                 }
 
-                stop.timeWindow?.let { tw ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.AccessTime,
-                            contentDescription = "Booked Time Slot",
-                            tint = colors.brandPrimary,
-                            modifier = Modifier.size(13.dp)
-                        )
-                        Spacer(modifier = Modifier.width(3.dp))
-                        Text(
-                            text = "${tw.startTime}-${tw.endTime}",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.brandPrimary
-                        )
-                    }
+                val tw = stop.timeWindow
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        imageVector = Icons.Default.AccessTime,
+                        contentDescription = if (tw != null) "Booked Time Slot" else "Estimated Arrival",
+                        tint = colors.brandPrimary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (tw != null) "${tw.startTime}-${tw.endTime}" else "ETA ${stop.estimatedArrival ?: "--:--"}",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.brandPrimary
+                    )
                 }
             }
 
@@ -1424,7 +1639,7 @@ fun NextStopQuickActionCard(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Navigate",
+                        text = if (isNavigatingNow) "GPS On" else "Navigate",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1
@@ -1440,7 +1655,7 @@ fun NextStopQuickActionCard(
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.deliveredAccent,
-                        contentColor = colors.onBrandPrimary
+                        contentColor = colors.onDelivered
                     ),
                     contentPadding = PaddingValues(horizontal = 10.dp)
                 ) {
@@ -1462,305 +1677,168 @@ fun NextStopQuickActionCard(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun OpenTrafficSummaryCard(
-    state: OpenTrafficUiState,
-    fallbackReport: OpenTrafficReport?,
-    onRefresh: () -> Unit
+private fun DepotEndpointRowCard(
+    depot: DeliveryStop,
+    isStart: Boolean,
+    timeLabel: String,
+    onEdit: () -> Unit,
+    onNavigate: () -> Unit
 ) {
     val colors = RouteTheme.colors
-    val effectiveReport = when (state) {
-        is OpenTrafficUiState.Ready -> state.report
-        is OpenTrafficUiState.Idle -> fallbackReport
-        is OpenTrafficUiState.Loading -> fallbackReport
-    }
+    val badgeColor = if (isStart) Color(0xFF0F766E) else Color(0xFF4338CA)
+    val badgeText = if (isStart) "S" else "E"
+    val roleLabel = if (isStart) "START POINT · ORIGIN DEPOT" else "END POINT · RETURN DEPOT"
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("open_traffic_summary_card"),
+            .testTag(if (isStart) "active_start_depot_card" else "active_end_depot_card"),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-        border = BorderStroke(1.dp, colors.borderSubtle)
+        border = BorderStroke(1.5.dp, badgeColor.copy(alpha = 0.55f))
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
+                Box(
+                    modifier = Modifier
+                        .size(34.dp)
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(badgeColor),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Traffic,
-                        contentDescription = null,
-                        tint = colors.brandPrimary,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "OPEN-SOURCE TRAFFIC & ROADWORKS",
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = colors.brandPrimary,
-                        letterSpacing = 0.5.sp
+                        text = badgeText,
+                        color = Color.White,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Black
                     )
                 }
 
-                IconButton(
-                    onClick = onRefresh,
-                    enabled = state !is OpenTrafficUiState.Loading,
+                Spacer(modifier = Modifier.width(10.dp))
+
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = roleLabel,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = badgeColor,
+                        letterSpacing = 0.6.sp
+                    )
+                    Text(
+                        text = depot.name,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Spacer(modifier = Modifier.width(8.dp))
+
+                Box(
                     modifier = Modifier
-                        .size(48.dp)
-                        .clip(CircleShape)
-                        .background(colors.cardSurfaceVariant)
-                        .testTag("refresh_open_traffic_button")
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(badgeColor.copy(alpha = 0.14f))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.Refresh,
-                        contentDescription = "Refresh Open-Source Traffic",
-                        tint = colors.brandPrimary,
-                        modifier = Modifier.size(18.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.AccessTime,
+                            contentDescription = null,
+                            tint = badgeColor,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = timeLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Black,
+                            color = badgeColor
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = depot.address,
+                style = MaterialTheme.typography.bodyMedium,
+                color = colors.textPrimary,
+                fontSize = 13.sp,
+                maxLines = 2
+            )
+
+            if (depot.geocodeStatus == GeocodeStatus.NOT_FOUND && depot.latitude == null) {
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = colors.dangerBg,
+                    border = BorderStroke(1.dp, colors.dangerBorder)
+                ) {
+                    Text(
+                        text = "Depot location unverified — tap Edit to refine address",
+                        color = colors.dangerText,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                     )
                 }
             }
 
-            if (state is OpenTrafficUiState.Loading && effectiveReport == null) {
-                Row(
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Button(
+                    onClick = onNavigate,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(colors.accentContainer.copy(alpha = 0.55f))
-                        .padding(12.dp)
-                        .testTag("open_traffic_loading_row"),
-                    verticalAlignment = Alignment.CenterVertically
+                        .weight(1f)
+                        .height(48.dp)
+                        .testTag(if (isStart) "navigate_start_depot_button" else "navigate_end_depot_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = badgeColor,
+                        contentColor = Color.White
+                    ),
+                    contentPadding = PaddingValues(horizontal = 10.dp)
                 ) {
-                    CircularProgressIndicator(
-                        color = colors.brandPrimary,
-                        modifier = Modifier.size(18.dp),
-                        strokeWidth = 2.5.dp
-                    )
-                    Spacer(modifier = Modifier.width(10.dp))
+                    Icon(imageVector = Icons.Default.Navigation, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
                     Text(
-                        text = "Analyzing OpenStreetMap & OSRM traffic flow...",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.onAccentContainer
-                    )
-                }
-            } else if (effectiveReport != null) {
-                val levelBadgeBg = when (effectiveReport.overallLevel) {
-                    TrafficLevel.CLEAR -> colors.deliveredBg
-                    TrafficLevel.MODERATE -> colors.warningBg
-                    TrafficLevel.BUSY, TrafficLevel.SEVERE -> colors.dangerBg
-                }
-                val levelBadgeFg = when (effectiveReport.overallLevel) {
-                    TrafficLevel.CLEAR -> colors.deliveredAccent
-                    TrafficLevel.MODERATE -> colors.warningText
-                    TrafficLevel.BUSY, TrafficLevel.SEVERE -> colors.dangerText
-                }
-                val levelLabel = when (effectiveReport.overallLevel) {
-                    TrafficLevel.CLEAR -> "Clear"
-                    TrafficLevel.MODERATE -> "Moderate"
-                    TrafficLevel.BUSY -> "Busy"
-                    TrafficLevel.SEVERE -> "Very Busy"
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = levelBadgeBg
-                    ) {
-                        Text(
-                            text = "Flow: $levelLabel",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = levelBadgeFg,
-                            modifier = Modifier
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("open_traffic_level_badge")
-                        )
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = if (effectiveReport.estimatedDelayMinutes > 0) colors.warningBg else colors.deliveredBg
-                    ) {
-                        Text(
-                            text = if (effectiveReport.estimatedDelayMinutes > 0) {
-                                "+${effectiveReport.estimatedDelayMinutes} min est."
-                            } else {
-                                "On schedule"
-                            },
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (effectiveReport.estimatedDelayMinutes > 0) colors.warningText else colors.deliveredAccent,
-                            modifier = Modifier
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                                .testTag("open_traffic_delay_badge")
-                        )
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = colors.cardSurfaceVariant
-                    ) {
-                        Text(
-                            text = effectiveReport.sourceLabel,
-                            fontSize = 10.5.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = colors.textMuted,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                        )
-                    }
-                }
-
-                if (effectiveReport.trafficSummary.isNotBlank()) {
-                    Text(
-                        text = effectiveReport.trafficSummary,
+                        text = if (isStart) "Navigate to Start" else "Navigate to Return",
                         fontSize = 12.5.sp,
-                        color = colors.textPrimary,
-                        lineHeight = 17.sp,
-                        modifier = Modifier.testTag("open_traffic_summary_text")
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
                     )
                 }
 
-                val hasRoadworks = effectiveReport.osmFeatures.isNotEmpty()
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = if (hasRoadworks) colors.warningBg else colors.cardSurfaceVariant
+                OutlinedButton(
+                    onClick = onEdit,
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag(if (isStart) "edit_start_depot_button" else "edit_end_depot_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, colors.borderSubtle),
+                    contentPadding = PaddingValues(horizontal = 12.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Construction,
-                            contentDescription = "Roadworks",
-                            tint = if (hasRoadworks) colors.warningAccent else colors.textMuted,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "OpenStreetMap Roadworks & Closures",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (hasRoadworks) colors.warningText else colors.textPrimary
-                            )
-                            Text(
-                                text = effectiveReport.roadworksSummary,
-                                fontSize = 11.5.sp,
-                                color = if (hasRoadworks) colors.warningText else colors.textMuted
-                            )
-                        }
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = if (isStart) "Edit Start Point" else "Edit End Point",
+                        tint = colors.brandPrimary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = "Edit",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = colors.brandPrimary
+                    )
                 }
-
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.cardSurfaceVariant
-                ) {
-                    Row(
-                        modifier = Modifier.padding(10.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Event,
-                            contentDescription = "Corridor Junctions",
-                            tint = colors.brandPrimary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Junctions & Road Profile",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
-                            )
-                            Text(
-                                text = effectiveReport.bottlenecksSummary,
-                                fontSize = 11.5.sp,
-                                color = colors.textMuted
-                            )
-                        }
-                    }
-                }
-
-                if (effectiveReport.affectedRoads.isNotEmpty() || effectiveReport.delayAdvice.isNotBlank()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        if (effectiveReport.affectedRoads.isNotEmpty()) {
-                            Text(
-                                text = "Busier roads: ${effectiveReport.affectedRoads.joinToString(", ")}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = colors.textMuted
-                            )
-                        }
-                        if (effectiveReport.delayAdvice.isNotBlank()) {
-                            Text(
-                                text = "Driver note: ${effectiveReport.delayAdvice}",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Medium,
-                                color = colors.brandPrimary
-                            )
-                        }
-                    }
-                }
-
-                if (effectiveReport.osmFeatures.isNotEmpty()) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        effectiveReport.osmFeatures.take(4).forEach { feature ->
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = colors.accentContainer,
-                                border = BorderStroke(1.dp, colors.borderSubtle)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Public,
-                                        contentDescription = null,
-                                        tint = colors.onAccentContainer,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = feature.title,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.onAccentContainer
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                Text(
-                    text = "OpenStreetMap & OSRM traffic summary will appear automatically once stops are pinned.",
-                    fontSize = 12.sp,
-                    color = colors.textMuted
-                )
             }
         }
     }

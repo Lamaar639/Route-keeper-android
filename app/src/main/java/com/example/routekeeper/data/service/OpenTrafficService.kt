@@ -52,8 +52,7 @@ object OpenTrafficService {
         stops: List<DeliveryStop>,
         trafficSegments: List<TrafficRouteSegment>,
         routeSteps: List<RouteStep>,
-        departureTime: String,
-        routeModeLabel: String
+        departureTime: String
     ): OpenTrafficReport = withContext(Dispatchers.IO) {
         val located = stops.filter { it.latitude != null && it.longitude != null }
         val osmScan = if (located.isNotEmpty()) {
@@ -67,8 +66,7 @@ object OpenTrafficService {
             trafficSegments = trafficSegments,
             routeSteps = routeSteps,
             osmScan = osmScan,
-            departureTime = departureTime,
-            routeModeLabel = routeModeLabel
+            departureTime = departureTime
         )
     }
 
@@ -209,9 +207,7 @@ object OpenTrafficService {
         trafficSegments: List<TrafficRouteSegment>,
         routeSteps: List<RouteStep>,
         osmScan: OsmCorridorScan,
-        departureTime: String,
-        routeModeLabel: String,
-        updatedAtLabel: String = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
+        departureTime: String
     ): OpenTrafficReport {
         val totalSegs = trafficSegments.size
         val clearCount = trafficSegments.count { it.trafficLevel == TrafficLevel.CLEAR }
@@ -224,71 +220,42 @@ object OpenTrafficService {
         }
 
         val segmentDelayMinutesDouble = trafficSegments.sumOf { seg ->
-            val meters = RoutingService.haversineDistanceMeters(
-                Coordinate(seg.startLat, seg.startLon),
-                Coordinate(seg.endLat, seg.endLon)
-            )
-            val miles = meters / 1609.344
-            val freeFlow = seg.freeFlowSpeedMph.coerceAtLeast(10f)
-            val expected = seg.expectedSpeedMph.coerceIn(4f, freeFlow)
-            val extraMinutes = ((miles / expected) - (miles / freeFlow)) * 60.0
-            max(0.0, extraMinutes)
+            if (seg.trafficLevel == TrafficLevel.CLEAR) {
+                0.0
+            } else {
+                val meters = RoutingService.haversineDistanceMeters(
+                    Coordinate(seg.startLat, seg.startLon),
+                    Coordinate(seg.endLat, seg.endLon)
+                )
+                val miles = meters / 1609.344
+                val freeFlow = seg.freeFlowSpeedMph.coerceAtLeast(10f)
+                val expected = seg.expectedSpeedMph.coerceIn(4f, freeFlow)
+                val extraMinutes = ((miles / expected) - (miles / freeFlow)) * 60.0
+                max(0.0, extraMinutes)
+            }
         }
 
         val roadworkNames = osmScan.roadworksFeatures.mapNotNull { it.roadName }.distinct()
         val roadworkDelayMinutes = min(10, osmScan.roadworksFeatures.size * 2)
-        val signalDelayMinutes = min(4, osmScan.signalCount / 5)
+        val hasCongestedSegments = (moderateCount + busyCount + severeCount) > 0
+        val signalDelayMinutes = if (hasCongestedSegments) min(4, osmScan.signalCount / 5) else 0
 
         val rawDelayMinutes = segmentDelayMinutesDouble.roundToInt() + roadworkDelayMinutes + signalDelayMinutes
         val estimatedDelayMinutes = if (totalSegs == 0) {
-            val baseHour = departureTime.substringBefore(":").toIntOrNull() ?: 9
-            val peakHeuristic = if (baseHour in 7..9 || baseHour in 16..18) 4 else 0
+            val parts = departureTime.trim().split(":")
+            val clockMin = ((parts.getOrNull(0)?.toIntOrNull() ?: 9) * 60) + (parts.getOrNull(1)?.toIntOrNull() ?: 0)
+            val isPeakWindow = clockMin in (7 * 60 + 30)..(9 * 60 + 15) || clockMin in (16 * 60 + 15)..(18 * 60 + 30)
+            val peakHeuristic = if (isPeakWindow) 4 else 0
             peakHeuristic + roadworkDelayMinutes
         } else {
             rawDelayMinutes.coerceIn(0, 120)
         }
 
         val overallLevel = when {
-            severeCount >= max(2, totalSegs / 6) || estimatedDelayMinutes >= 18 -> TrafficLevel.SEVERE
-            busyCount + severeCount >= max(2, totalSegs / 4) || estimatedDelayMinutes >= 8 -> TrafficLevel.BUSY
+            severeCount >= max(2, totalSegs / 6) || (severeCount > 0 && estimatedDelayMinutes >= 18) -> TrafficLevel.SEVERE
+            busyCount + severeCount >= max(2, totalSegs / 4) || (hasCongestedSegments && estimatedDelayMinutes >= 8) -> TrafficLevel.BUSY
             moderateCount + busyCount + severeCount > 0 || estimatedDelayMinutes >= 2 || osmScan.roadworksFeatures.isNotEmpty() -> TrafficLevel.MODERATE
             else -> TrafficLevel.CLEAR
-        }
-
-        val slowSegmentRoads = trafficSegments
-            .filter { it.trafficLevel >= TrafficLevel.MODERATE }
-            .mapNotNull { it.roadName?.trim() }
-            .filter { it.isNotBlank() && !it.equals("Local road", ignoreCase = true) }
-
-        val slowStepRoads = routeSteps
-            .filter { it.trafficLevel >= TrafficLevel.MODERATE }
-            .mapNotNull { it.name?.trim() }
-            .filter { it.isNotBlank() && !it.equals("Local road", ignoreCase = true) }
-
-        val affectedRoads = (roadworkNames + slowSegmentRoads + slowStepRoads)
-            .distinct()
-            .take(5)
-
-        val roadworksSummary = when {
-            roadworkNames.isNotEmpty() ->
-                "${osmScan.roadworksFeatures.size} active OSM roadwork area(s) tagged near ${roadworkNames.take(3).joinToString(", ")}."
-            osmScan.roadworksFeatures.isNotEmpty() ->
-                "${osmScan.roadworksFeatures.size} OSM construction/roadwork zone(s) tagged along this corridor."
-            osmScan.liveOsmQueried ->
-                "No OSM roadworks tagged along this corridor."
-            else ->
-                "No OSM roadworks detected on local corridor data."
-        }
-
-        val bottlenecksSummary = when {
-            osmScan.signalCount > 0 && (busyCount + severeCount) > 0 ->
-                "${osmScan.signalCount} traffic signal junction(s) & ${busyCount + severeCount} busier road section(s) on corridor."
-            osmScan.signalCount > 0 ->
-                "${osmScan.signalCount} OpenStreetMap signalized junction(s) along route."
-            (busyCount + severeCount) > 0 ->
-                "${busyCount + severeCount} congested road segment(s) during the $departureTime window."
-            else ->
-                "Free-flowing urban & residential corridor."
         }
 
         val trafficSummary = when {
@@ -301,22 +268,9 @@ object OpenTrafficService {
                 }
             }
             stops.isNotEmpty() ->
-                "Estimated open-source road flow for ${stops.size} stops departing $departureTime."
+                "Estimated road flow for ${stops.size} stops departing $departureTime."
             else ->
                 "Ready to analyze corridor flow once stops are pinned."
-        }
-
-        val delayAdvice = when {
-            osmScan.roadworksFeatures.isNotEmpty() ->
-                "Watch for tagged OpenStreetMap roadworks near ${affectedRoads.firstOrNull() ?: "your corridor"}."
-            overallLevel == TrafficLevel.SEVERE ->
-                "Expect heavier delays on main arteries; keep flexible drops buffered."
-            overallLevel == TrafficLevel.BUSY ->
-                "Allow +$estimatedDelayMinutes min cushion on busier high-street junctions."
-            overallLevel == TrafficLevel.MODERATE ->
-                "Smooth overall; minor slowdowns around junctions and peak slots."
-            else ->
-                "Corridor looks clear for timely doorstep arrivals."
         }
 
         val sourceLabel = buildString {
@@ -328,14 +282,8 @@ object OpenTrafficService {
             overallLevel = overallLevel,
             estimatedDelayMinutes = estimatedDelayMinutes,
             trafficSummary = trafficSummary,
-            roadworksSummary = roadworksSummary,
-            bottlenecksSummary = bottlenecksSummary,
-            delayAdvice = delayAdvice,
-            affectedRoads = affectedRoads,
             osmFeatures = osmScan.roadworksFeatures,
-            sourceLabel = sourceLabel,
-            updatedAtLabel = updatedAtLabel,
-            routeModeLabel = routeModeLabel
+            sourceLabel = sourceLabel
         )
     }
 

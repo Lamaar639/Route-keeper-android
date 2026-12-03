@@ -33,6 +33,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
@@ -88,6 +89,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.service.DeliveryParser
+import com.example.routekeeper.ui.components.AddDeliveryDialog
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.theme.RouteThemePalette
 import com.example.routekeeper.ui.viewmodel.RouteViewModel
@@ -108,6 +110,7 @@ fun ImportScreen(
     var isEditorCollapsed by remember { mutableStateOf(false) }
     var isEditorExpandedHeight by remember { mutableStateOf(false) }
     var showAllStops by remember { mutableStateOf(false) }
+    var showAddDeliveryModal by remember { mutableStateOf(false) }
 
     val pdfPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -325,6 +328,62 @@ fun ImportScreen(
                                     color = colors.onHeroMuted,
                                     fontWeight = FontWeight.Medium
                                 )
+                            }
+                        }
+                    }
+                }
+
+                // Alternative Manual Route Builder (No Manifest Required)
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
+                        border = BorderStroke(1.dp, colors.brandPrimary.copy(alpha = 0.25f))
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "BUILD ROUTE WITHOUT MANIFEST",
+                                    fontSize = 10.5.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = colors.brandPrimary,
+                                    letterSpacing = 0.6.sp
+                                )
+                                Spacer(modifier = Modifier.height(2.dp))
+                                Text(
+                                    text = "Type an address or drop a pin on the map with a delivery timeslot.",
+                                    fontSize = 12.sp,
+                                    color = colors.textMuted,
+                                    lineHeight = 16.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Button(
+                                onClick = { showAddDeliveryModal = true },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.brandPrimary,
+                                    contentColor = colors.onBrandPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("import_add_delivery_manual_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AddLocationAlt,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Add Delivery", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -831,6 +890,30 @@ fun ImportScreen(
                 }
             }
         }
+    }
+
+    if (showAddDeliveryModal) {
+        AddDeliveryDialog(
+            initialIsRolledOrder = false,
+            existingStopsCount = 0,
+            onDismiss = { showAddDeliveryModal = false },
+            onConfirmAdd = { name, addr, phone, sTime, eTime, notes, isRolled, lat, lon ->
+                viewModel.createEmptyCustomRoute()
+                viewModel.addDeliveryStop(
+                    name = name,
+                    address = addr,
+                    phone = phone,
+                    timeslotStart = sTime,
+                    timeslotEnd = eTime,
+                    notes = notes,
+                    isRolledOrder = isRolled,
+                    latitude = lat,
+                    longitude = lon
+                )
+                showAddDeliveryModal = false
+                onNavigateToPreRouteReview()
+            }
+        )
     }
 }
 
