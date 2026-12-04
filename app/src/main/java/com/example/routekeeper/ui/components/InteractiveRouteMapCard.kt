@@ -1359,8 +1359,8 @@ internal fun InteractiveMapViewport(
                     val s = toScreen(seg.startLat, seg.startLon)
                     val e = toScreen(seg.endLat, seg.endLon)
                     val isContiguous = idx > 0 &&
-                        kotlin.math.abs(trafficSegments[idx - 1].endLat - seg.startLat) <= 1e-6 &&
-                        kotlin.math.abs(trafficSegments[idx - 1].endLon - seg.startLon) <= 1e-6
+                        kotlin.math.abs(trafficSegments[idx - 1].endLat - seg.startLat) <= 1e-5 &&
+                        kotlin.math.abs(trafficSegments[idx - 1].endLon - seg.startLon) <= 1e-5
 
                     if (seg.trafficLevel != activeLevel || !isContiguous) {
                         if (idx > 0) {
@@ -1429,27 +1429,38 @@ internal fun InteractiveMapViewport(
                 }
             }
 
-            // 4. Draw Actual Driven GPS Track
+            // 4. Draw Actual Driven GPS Track (grouped into consistent borderless paths)
             if (actualTrack.size >= 2) {
+                var activeTrackColor: Color? = null
+                var trackPath = Path()
                 for (i in 0 until actualTrack.size - 1) {
                     val a = actualTrack[i]
                     val b = actualTrack[i + 1]
                     val p1 = toScreen(a.latitude, a.longitude)
                     val p2 = toScreen(b.latitude, b.longitude)
                     val segColor = if (a.isSpeeding || b.isSpeeding) TrafficBusyLightRed else colors.deliveredAccent
-                    drawLine(
-                        color = Color(0xFF0F172A).copy(alpha = 0.45f),
-                        start = p1,
-                        end = p2,
-                        strokeWidth = 6.dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                    drawLine(
-                        color = segColor,
-                        start = p1,
-                        end = p2,
-                        strokeWidth = 3.5.dp.toPx(),
-                        cap = StrokeCap.Round
+                    if (segColor != activeTrackColor) {
+                        if (activeTrackColor != null) {
+                            drawPath(
+                                path = trackPath,
+                                color = activeTrackColor,
+                                style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                            )
+                        }
+                        activeTrackColor = segColor
+                        trackPath = Path().apply {
+                            moveTo(p1.x, p1.y)
+                            lineTo(p2.x, p2.y)
+                        }
+                    } else {
+                        trackPath.lineTo(p2.x, p2.y)
+                    }
+                }
+                activeTrackColor?.let { c ->
+                    drawPath(
+                        path = trackPath,
+                        color = c,
+                        style = Stroke(width = 4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                 }
             }

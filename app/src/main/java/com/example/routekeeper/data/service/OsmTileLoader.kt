@@ -49,10 +49,9 @@ object OsmTileLoader {
 
         memoryCache.get(cacheKey)?.let { return it }
 
-        val decodeOptions = if (lowDetail) {
-            BitmapFactory.Options().apply { inSampleSize = 2 }
-        } else {
-            null
+        val decodeOptions = BitmapFactory.Options().apply {
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+            if (lowDetail) inSampleSize = 2
         }
 
         return withContext(Dispatchers.IO) {
@@ -69,29 +68,38 @@ object OsmTileLoader {
                 }
             }
 
-            try {
-                val url = "https://tile.openstreetmap.org/$z/$wrappedX/$y.png"
-                val request = Request.Builder()
-                    .url(url)
-                    .header("User-Agent", "RouteKeeper-Android/1.0 (Delivery Route Viewer)")
-                    .build()
+            val cartoSub = listOf("a", "b", "c", "d")[((wrappedX + y) and 3)]
+            val candidateUrls = listOf(
+                "https://tile.openstreetmap.org/$z/$wrappedX/$y.png",
+                "https://$cartoSub.basemaps.cartocdn.com/rastertiles/voyager/$z/$wrappedX/$y.png",
+                "https://$cartoSub.basemaps.cartocdn.com/light_all/$z/$wrappedX/$y.png"
+            )
 
-                httpClient.newCall(request).execute().use { response ->
-                    if (response.isSuccessful) {
-                        val bytes = response.body?.bytes()
-                        if (bytes != null && bytes.isNotEmpty()) {
-                            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
-                            if (bmp != null) {
-                                memoryCache.put(cacheKey, bmp)
-                                runCatching {
-                                    FileOutputStream(diskFile).use { it.write(bytes) }
+            for (url in candidateUrls) {
+                try {
+                    val request = Request.Builder()
+                        .url(url)
+                        .header("User-Agent", "RouteKeeper-Android/1.0 (Delivery Route Viewer)")
+                        .header("Accept", "image/png,image/*;q=0.8")
+                        .build()
+
+                    httpClient.newCall(request).execute().use { response ->
+                        if (response.isSuccessful) {
+                            val bytes = response.body?.bytes()
+                            if (bytes != null && bytes.size > 100) {
+                                val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+                                if (bmp != null) {
+                                    memoryCache.put(cacheKey, bmp)
+                                    runCatching {
+                                        FileOutputStream(diskFile).use { it.write(bytes) }
+                                    }
+                                    return@withContext bmp
                                 }
-                                return@withContext bmp
                             }
                         }
                     }
+                } catch (_: Exception) {
                 }
-            } catch (_: Exception) {
             }
             null
         }

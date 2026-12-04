@@ -114,6 +114,14 @@ fun LiveImportScreen(
     val slotCount = state.stops.count { it.timeWindow != null }
     val phoneCount = state.stops.count { it.phone.isNotBlank() && it.phone != "N/A" }
 
+    // Reset camera tracking whenever a fresh scan starts (e.g. "Add More Photos & Re-scan")
+    LaunchedEffect(state.phase, state.sourceName) {
+        if (state.phase == LiveImportPhase.READING_PDF) {
+            fittedCoordCount = 0
+            hasUserMovedCamera = false
+        }
+    }
+
     // Auto-fit live map bounds as new pins land (until user drags/zooms manually)
     LaunchedEffect(pinnedCoords.size, viewportSize, hasUserMovedCamera) {
         if (!hasUserMovedCamera && pinnedCoords.isNotEmpty() && pinnedCoords.size > fittedCoordCount &&
@@ -347,6 +355,47 @@ fun LiveImportScreen(
                                         icon = Icons.Default.Schedule,
                                         label = "Dispatch $dep",
                                         colors = colors
+                                    )
+                                }
+                            }
+                        }
+
+                        state.verification?.takeIf { it.summaryLabel.isNotBlank() }?.let { verification ->
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("live_import_verification_banner"),
+                                shape = RoundedCornerShape(10.dp),
+                                color = if (verification.isVerifiedMatch) {
+                                    colors.deliveredBg.copy(alpha = 0.22f)
+                                } else {
+                                    colors.warningBg.copy(alpha = 0.26f)
+                                },
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (verification.isVerifiedMatch) {
+                                        colors.deliveredAccent.copy(alpha = 0.6f)
+                                    } else {
+                                        colors.warningAccent.copy(alpha = 0.75f)
+                                    }
+                                )
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (verification.isVerifiedMatch) Icons.Default.CheckCircle else Icons.Default.Warning,
+                                        contentDescription = null,
+                                        tint = if (verification.isVerifiedMatch) colors.deliveredAccent else colors.warningAccent,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = verification.summaryLabel,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = colors.onHeroPrimary
                                     )
                                 }
                             }

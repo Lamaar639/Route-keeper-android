@@ -307,4 +307,34 @@ class PhotoManifestExtractorTest {
         assertEquals("Miss Clarey", extraction.stops[1].name)
         assertEquals("121 Hempland Lane, York, YO31 1BB", extraction.stops[1].address)
     }
+
+    @Test
+    fun `mergeAndOrderPhotoExtractions stitches unnumbered top orphan onto incomplete last stop of previous photo`() {
+        // Cropped Photo 1 ends with a stop missing its booked slot and postcode
+        val photo1Words = buildList {
+            addAll(lineWords("Mrs Mel Brown (Order ID: 1041670695875)", startX = 20f, topY = 140f))
+            addAll(lineWords("10 Downing Street", startX = 20f, topY = 176f))
+        }
+
+        // Photo 2 begins with orphan continuation (time window only, no postcode/phone) above next stop
+        val photo2Words = buildList {
+            addAll(lineWords("11:00", startX = 10f, topY = 40f))
+            addAll(lineWords("12:00", startX = 10f, topY = 72f))
+            addAll(lineWords("Drop-off: Leave at reception", startX = 140f, topY = 40f))
+
+            addAll(lineWords("Miss Clarey (Order ID: 888012)", startX = 140f, topY = 180f))
+            addAll(lineWords("121 Hempland Lane, York, YO31 1BB", startX = 140f, topY = 216f))
+        }
+
+        val ext1 = PhotoManifestExtractor.extractSinglePhotoFromWords(0, "crop1.jpg", 1280, 960, words = photo1Words)
+        val ext2 = PhotoManifestExtractor.extractSinglePhotoFromWords(1, "crop2.jpg", 1280, 960, words = photo2Words)
+
+        val merged = PhotoManifestExtractor.mergeAndOrderPhotoExtractions(listOf(ext1, ext2))
+        assertEquals(2, merged.stops.size)
+        val first = merged.stops[0]
+        assertEquals("Mrs Mel Brown", first.name)
+        assertNotNull(first.timeWindow)
+        assertEquals("11:00", first.timeWindow?.startTime)
+        assertEquals("12:00", first.timeWindow?.endTime)
+    }
 }

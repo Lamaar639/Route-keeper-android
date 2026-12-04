@@ -156,6 +156,19 @@ data class AlternativeRouteOption(
 )
 
 @Serializable
+data class ManifestDropVerification(
+    val summaryReportedCount: Int? = null,
+    val highestDropNumberSeen: Int? = null,
+    val anchorCountSeen: Int = 0,
+    val expectedDropCount: Int? = null,
+    val extractedDropCount: Int = 0,
+    val missingDropNumbers: List<Int> = emptyList(),
+    val recoveryPassesUsed: Int = 0,
+    val isVerifiedMatch: Boolean = true,
+    val summaryLabel: String = ""
+)
+
+@Serializable
 data class RouteDraft(
     val id: String,
     val name: String,
@@ -187,7 +200,8 @@ data class RouteDraft(
     val actualTrack: List<GpsBreadcrumb> = emptyList(),
     val isRecordingGps: Boolean = false,
     val routeStartedAt: String? = null,
-    val speedLimitMph: Float = 30f
+    val speedLimitMph: Float = 30f,
+    val manifestVerification: ManifestDropVerification? = null
 )
 
 @Serializable

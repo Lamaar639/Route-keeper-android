@@ -1088,7 +1088,7 @@ internal fun buildLeafletHtmlTemplate(
                     var isContiguous = false;
                     if (runPoints.length > 0) {
                         var lastPt = runPoints[runPoints.length - 1];
-                        isContiguous = Math.abs(lastPt.lat - p1.lat) <= 1e-6 && Math.abs(lastPt.lng - p1.lng) <= 1e-6;
+                        isContiguous = Math.abs(lastPt.lat - p1.lat) <= 1e-5 && Math.abs(lastPt.lng - p1.lng) <= 1e-5;
                     }
                     if (runColor === segColor && isContiguous) {
                         runPoints.push(p2);

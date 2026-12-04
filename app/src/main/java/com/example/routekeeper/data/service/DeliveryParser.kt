@@ -29,6 +29,7 @@ object DeliveryParser {
     )
 
     private val ORDER_ID_RECORD_LINE = Regex("""\(\s*Order\s*ID\s*:\s*[^)]+\)""", RegexOption.IGNORE_CASE)
+    private val STANDALONE_ORDER_LABEL_LINE = Regex("""^\s*(?:Order\s*ID|Order\s*#)\s*[:#-]?\s*[a-zA-Z0-9#-]+""", RegexOption.IGNORE_CASE)
     private val STANDALONE_INT_REGEX = Regex("""^\d{1,3}$""")
     private val STANDALONE_DASH_REGEX = Regex("""^[-–—]+$""")
     private val LEADING_CLOCK_TOKEN_REGEX = Regex("""^\s*(\d{1,2}[:.]\d{2})\b(?:\s+|$)""")
@@ -41,11 +42,19 @@ object DeliveryParser {
         RegexOption.IGNORE_CASE
     )
     private val HEADER_FOOTER_LINE = Regex(
-        """^\s*(?:route\s*manifest|route\s*summary|route\s*id\s*:|status\s*:|deliveries\s*:|driver\s*:|vehicle\s*:|dispatch\s*:|return\s*:|total\s*packages|page\s+\d+(?:\s+of\s+\d+)?|printed\s+on|generated\s+on|date\s*:|\*{2,}\s*confidential.*|these\s+orders\s+contain\s+age-restricted.*|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s*,).*""",
+        """^\s*(?:route\s*manifest|route\s*summary|route\s*id\s*:|status\s*:|deliveries\s*:|total\s*(?:deliveries|stops|drops|orders)\s*:|stops\s*:|drops\s*:|driver\s*:|vehicle\s*:|dispatch\s*:|return\s*:|total\s*packages|page\s+\d+(?:\s+of\s+\d+)?|printed\s+on|generated\s+on|date\s*:|\*{2,}\s*confidential.*|these\s+orders\s+contain\s+age-restricted.*|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s*,).*""",
         RegexOption.IGNORE_CASE
     )
     private val NEW_STOP_LINE = Regex(
-        """^\s*(?:(?:customer\s*name|recipient|client|deliver\s*to|name)\s*:|(?:stop|drop|delivery|job)\s*#?\s*\d+(?:\s*[:.\-–]|\s+[a-zA-Z]|$))""",
+        """^\s*(?:(?:customer\s*name|recipient|client|deliver\s*to|name)\s*:|(?:stop|drop|delivery|job)\s*#?\s*\d+(?:\s*[:.\-–]|\s+[a-zA-Z]|$)|\d{1,3}\s*[.)]\s+(?!.*\b(?:kg|min|minutes|hrs|hours|am|pm)\b)[a-zA-Z])""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SUMMARY_DROP_LABEL_COUNT = Regex(
+        """\b(?:total\s+(?:deliveries|stops|drops|orders)|(?:deliveries|stops|drops|orders)\s+count|number\s+of\s+(?:deliveries|stops|drops)|deliveries|stops|drops)\s*[:=#-]?\s*(\d{1,3})\b""",
+        RegexOption.IGNORE_CASE
+    )
+    private val SUMMARY_COUNT_BEFORE_WORD = Regex(
+        """\b(\d{1,3})\s+(?:deliveries|stops|drops)\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -199,6 +208,42 @@ object DeliveryParser {
         return null
     }
 
+    /**
+     * Extracts the total delivery/drop count explicitly stated in the route summary header or footer
+     * (e.g. "Deliveries: 24", "Total Stops: 18", "22 Drops"). Returns null if not explicitly reported.
+     */
+    fun extractSummaryReportedDropCount(text: String): Int? {
+        if (text.isBlank()) return null
+        val lines = text.lines().map { it.trim() }.filter { it.isNotBlank() }
+
+        for (line in lines) {
+            if (line.contains("Order ID", ignoreCase = true) ||
+                line.contains("Delivery time", ignoreCase = true) ||
+                line.contains("total packages", ignoreCase = true) && !line.contains("deliveries", ignoreCase = true) && !line.contains("stops", ignoreCase = true) && !line.contains("drops", ignoreCase = true)
+            ) {
+                if (!SUMMARY_DROP_LABEL_COUNT.containsMatchIn(line)) continue
+            }
+            SUMMARY_DROP_LABEL_COUNT.find(line)?.let { match ->
+                val count = match.groupValues[1].toIntOrNull()
+                if (count != null && count in 1..300) {
+                    return count
+                }
+            }
+        }
+
+        for (line in lines) {
+            if (line.contains("Stop #", ignoreCase = true) || line.contains("Drop #", ignoreCase = true)) continue
+            SUMMARY_COUNT_BEFORE_WORD.find(line)?.let { match ->
+                val count = match.groupValues[1].toIntOrNull()
+                if (count != null && count in 1..300) {
+                    return count
+                }
+            }
+        }
+
+        return null
+    }
+
     private fun normalizeClockOrNull(raw: String): String? {
         var clean = raw.trim().lowercase()
         val isPm = clean.contains("pm")
@@ -311,13 +356,16 @@ object DeliveryParser {
 
                 // Standalone stop number line ("1", "2", ...):
                 // If previous stop already has both name & address, this begins a new stop.
-                // If name is set but address isn't yet (sortByPosition interleaving), attach dropNum to current stop.
+                // If an orphan/parcel integer landed before any name/address, allow replacing it with the real stop #.
                 if (STANDALONE_INT_REGEX.matches(line)) {
-                    if (name.isNotBlank() && address.isNotBlank()) {
-                        resetAndCommit()
-                    }
-                    if (dropNum == null) {
-                        dropNum = line
+                    val intVal = line.toIntOrNull()
+                    if (intVal != null && intVal in 1..300) {
+                        if (name.isNotBlank() && address.isNotBlank()) {
+                            resetAndCommit()
+                        }
+                        if (dropNum == null || (name.isBlank() && address.isBlank() && orderId == null)) {
+                            dropNum = line
+                        }
                     }
                     continue
                 }
@@ -325,8 +373,16 @@ object DeliveryParser {
                 // Start a new stop if we encounter a new stop header or "(Order ID:" customer header
                 val isOrderRecordHeader = ORDER_ID_RECORD_LINE.containsMatchIn(line) &&
                     !line.startsWith("Phone", ignoreCase = true)
-                val isNewStopTrigger = NEW_STOP_LINE.containsMatchIn(line) || isOrderRecordHeader
-                if (isNewStopTrigger && (address.isNotBlank() || (name.isNotBlank() && (phone.isNotBlank() || orderId != null)))) {
+                val isStandaloneOrderHeader = STANDALONE_ORDER_LABEL_LINE.containsMatchIn(line)
+                val isExplicitNumberedStopHeader = Regex("""^\s*(?:stop|drop|delivery|job)\s*#?\s*\d+""", RegexOption.IGNORE_CASE).containsMatchIn(line) ||
+                    Regex("""^\s*\d{1,3}\s*[.)]\s+[a-zA-Z]""").containsMatchIn(line)
+                val isNewStopTrigger = NEW_STOP_LINE.containsMatchIn(line) ||
+                    isOrderRecordHeader ||
+                    (isStandaloneOrderHeader && (orderId != null || address.isNotBlank()))
+
+                val shouldSplitPreviousStop = address.isNotBlank() ||
+                    (name.isNotBlank() && (phone.isNotBlank() || orderId != null || isExplicitNumberedStopHeader))
+                if (isNewStopTrigger && shouldSplitPreviousStop) {
                     resetAndCommit()
                 }
 
@@ -435,12 +491,19 @@ object DeliveryParser {
                 ) {
                     address = cleanAddress(line)
                 } else if (
-                    address.isNotBlank() &&
-                    UK_POSTCODE.containsMatchIn(line) &&
-                    !UK_POSTCODE.containsMatchIn(address)
+                    name.isNotBlank() &&
+                    !line.contains(":") &&
+                    PHONE_LABEL.find(line) == null &&
+                    GENERIC_PHONE.find(line) == null
                 ) {
-                    val extra = cleanAddress(line)
-                    if (extra.isNotBlank()) address = "$address, $extra"
+                    val cleanedPart = cleanAddress(line)
+                    if (cleanedPart.isNotBlank()) {
+                        address = when {
+                            address.isBlank() -> cleanedPart
+                            !UK_POSTCODE.containsMatchIn(address) -> "$address, $cleanedPart"
+                            else -> address
+                        }
+                    }
                 }
             }
 

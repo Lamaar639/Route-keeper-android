@@ -86,11 +86,12 @@ fun VideoExportDialog(
     val exportStage by viewModel.videoExportStage.collectAsState()
     val exportedResult by viewModel.exportedVideoResult.collectAsState()
     val exportError by viewModel.videoExportError.collectAsState()
+    val isSavingToGallery by viewModel.isSavingToGallery.collectAsState()
+    val savedToGallerySuccess by viewModel.savedToGalleryStatus.collectAsState()
     val colors = RouteTheme.colors
 
     val sampleCount = viewModel.getTargetActualTrackSampleCount()
     val hasActualTrack = sampleCount >= 2
-    var savedToGallerySuccess by remember(exportedResult) { mutableStateOf<Boolean?>(null) }
 
     Dialog(
         onDismissRequest = {
@@ -300,9 +301,8 @@ fun VideoExportDialog(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Button(
-                                            onClick = {
-                                                savedToGallerySuccess = viewModel.saveExportedVideoToGallery()
-                                            },
+                                            onClick = { viewModel.saveExportedVideoToGallery() },
+                                            enabled = !isSavingToGallery,
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .height(48.dp)
@@ -316,7 +316,11 @@ fun VideoExportDialog(
                                             Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                text = if (savedToGallerySuccess == true) "Saved ✓" else "Save Gallery",
+                                                text = when {
+                                                    isSavingToGallery -> "Saving..."
+                                                    savedToGallerySuccess == true -> "Saved ✓"
+                                                    else -> "Save Gallery"
+                                                },
                                                 fontSize = 12.sp,
                                                 fontWeight = FontWeight.Bold
                                             )
@@ -833,10 +837,7 @@ fun VideoExportDialog(
                         }
 
                         Button(
-                            onClick = {
-                                savedToGallerySuccess = null
-                                viewModel.startVideoExport()
-                            },
+                            onClick = { viewModel.startVideoExport() },
                             modifier = Modifier
                                 .weight(2f)
                                 .height(50.dp)

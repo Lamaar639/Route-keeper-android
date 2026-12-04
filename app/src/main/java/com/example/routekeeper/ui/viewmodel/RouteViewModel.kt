@@ -12,6 +12,7 @@ import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.model.DeliveryTimeWindow
 import com.example.routekeeper.data.model.GeocodeStatus
 import com.example.routekeeper.data.model.GpsBreadcrumb
+import com.example.routekeeper.data.model.ManifestDropVerification
 import com.example.routekeeper.data.model.MapPreferences
 import com.example.routekeeper.data.model.QuietWaitStop
 import com.example.routekeeper.data.model.RouteDraft
@@ -25,6 +26,7 @@ import com.example.routekeeper.data.service.ExportedVideoResult
 import com.example.routekeeper.data.service.GpsForegroundService
 import com.example.routekeeper.data.service.GpsTrackerService
 import com.example.routekeeper.data.service.GpsTrackingCoordinator
+import com.example.routekeeper.data.service.ManifestVerifier
 import com.example.routekeeper.data.service.OpenTrafficService
 import com.example.routekeeper.data.service.OsmSpeedLimitService
 import com.example.routekeeper.data.service.PdfManifestExtractor
@@ -99,6 +101,7 @@ data class LiveImportState(
     val pageCount: Int = 0,
     val extractedDeparture: String? = null,
     val stops: List<DeliveryStop> = emptyList(),
+    val verification: ManifestDropVerification? = null,
     val latestPinnedStopId: String? = null,
     val statusMessage: String = "",
     val errorMessage: String? = null
@@ -222,6 +225,12 @@ class RouteViewModel(
     private val _videoExportError = MutableStateFlow<String?>(null)
     val videoExportError: StateFlow<String?> = _videoExportError.asStateFlow()
 
+    private val _isSavingToGallery = MutableStateFlow(false)
+    val isSavingToGallery: StateFlow<Boolean> = _isSavingToGallery.asStateFlow()
+
+    private val _savedToGalleryStatus = MutableStateFlow<Boolean?>(null)
+    val savedToGalleryStatus: StateFlow<Boolean?> = _savedToGalleryStatus.asStateFlow()
+
     private var videoExportJob: kotlinx.coroutines.Job? = null
 
     private val _searchQuery = MutableStateFlow("")
@@ -291,12 +300,15 @@ class RouteViewModel(
     private fun loadPersistedCapturedPhotos(ctx: Context): List<CapturedRoutePhoto> {
         val raw = cameraCapturePrefs.getString("captured_photo_uris", null).orEmpty()
         if (raw.isBlank()) return emptyList()
-        return raw.lines()
+        val restored = raw.lines()
             .map { it.trim() }
             .filter { it.isNotBlank() }
             .mapNotNull { uriStr ->
                 runCatching {
                     val uri = Uri.parse(uriStr)
+                    // Verify URI stream can still be opened across process restarts (temporary picker grants expire)
+                    val readable = ctx.contentResolver.openInputStream(uri)?.use { true } ?: false
+                    if (!readable) return@mapNotNull null
                     val meta = PhotoManifestExtractor.inspectPhotoMetadata(ctx, uri)
                     if (meta.width > 0 || meta.height > 0 || uri.scheme == "content") {
                         CapturedRoutePhoto(
@@ -307,6 +319,10 @@ class RouteViewModel(
                     } else null
                 }.getOrNull()
             }
+        if (restored.size != raw.lines().count { it.isNotBlank() }) {
+            persistCapturedPhotoUris(restored)
+        }
+        return restored
     }
 
     private fun persistCapturedPhotoUris(list: List<CapturedRoutePhoto>) {
@@ -347,6 +363,26 @@ class RouteViewModel(
         viewModelScope.launch {
             isBatterySaverActive.drop(1).collect { saverActive ->
                 reconfigureActiveGpsForCurrentSettings(saverActive)
+            }
+        }
+        // Recover metadata inspection if any persisted photo stopped while "Inspecting..."
+        val stuckPhotos = _capturedRoutePhotos.value.filter {
+            it.orientationLabel.isBlank() || it.orientationLabel == "Inspecting..."
+        }
+        if (stuckPhotos.isNotEmpty()) {
+            viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val appCtx = getApplication<Application>()
+                val refreshed = stuckPhotos.associate { photo ->
+                    photo.uri.toString() to PhotoManifestExtractor.inspectPhotoMetadata(appCtx, photo.uri)
+                }
+                _capturedRoutePhotos.update { cur ->
+                    val updated = cur.map { p ->
+                        val m = refreshed[p.uri.toString()]
+                        if (m != null) p.copy(displayName = m.displayName, orientationLabel = m.orientationLabel) else p
+                    }
+                    persistCapturedPhotoUris(updated)
+                    updated
+                }
             }
         }
     }
@@ -688,9 +724,18 @@ class RouteViewModel(
 
             try {
                 val extraction = PdfManifestExtractor.extractFromUri(getApplication(), uri)
-                val parsedStops = DeliveryParser.parseDeliveryList(extraction.extractedText)
-                    .map { it.copy(delivered = false, deliveredAt = null) }
-                val extractedDeparture = DeliveryParser.extractDepartureTime(extraction.extractedText)
+                val parsedStops = if (extraction.stops.isNotEmpty()) {
+                    extraction.stops.map { it.copy(delivered = false, deliveredAt = null) }
+                } else {
+                    DeliveryParser.parseDeliveryList(extraction.extractedText)
+                        .map { it.copy(delivered = false, deliveredAt = null) }
+                }
+                val verification = extraction.verification ?: ManifestVerifier.verifyDrops(
+                    rawTextSources = listOf(extraction.extractedText),
+                    extractedStops = parsedStops
+                )
+                val extractedDeparture = extraction.extractedDeparture
+                    ?: DeliveryParser.extractDepartureTime(extraction.extractedText)
                 val routeTitle = if (parsedStops.isNotEmpty()) {
                     "${extraction.fileName.substringBeforeLast('.').take(24)} (${parsedStops.size} Stops)"
                 } else {
@@ -703,6 +748,7 @@ class RouteViewModel(
                         phase = LiveImportPhase.ERROR,
                         sourceName = extraction.fileName,
                         pageCount = extraction.pageCount,
+                        verification = verification,
                         statusMessage = "No structured delivery stops detected",
                         errorMessage = "Read ${extraction.pageCount} page(s) from \"${extraction.fileName}\" but couldn't match customer stops. Try another sheet or paste text manually."
                     )
@@ -719,7 +765,12 @@ class RouteViewModel(
                     pageCount = extraction.pageCount,
                     extractedDeparture = extractedDeparture,
                     stops = emptyList(),
-                    statusMessage = "Decoding ${parsedStops.size} deliveries from ${extraction.pageCount} page(s)..."
+                    verification = verification,
+                    statusMessage = if (verification.summaryLabel.isNotBlank()) {
+                        verification.summaryLabel
+                    } else {
+                        "Decoding ${parsedStops.size} deliveries from ${extraction.pageCount} page(s)..."
+                    }
                 )
 
                 val revealed = mutableListOf<DeliveryStop>()
@@ -741,7 +792,8 @@ class RouteViewModel(
                     stops = parsedStops,
                     sourceName = extraction.fileName,
                     customRouteName = routeTitle,
-                    extractedDeparture = extractedDeparture
+                    extractedDeparture = extractedDeparture,
+                    manifestVerification = verification
                 )
 
                 // Now geolocate every stop and drop pins onto the live map in real time
@@ -749,6 +801,7 @@ class RouteViewModel(
                     cur.copy(
                         phase = LiveImportPhase.GEOCODING_PINS,
                         stops = parsedStops,
+                        verification = verification,
                         statusMessage = "Locating addresses & placing pins on map (0/${parsedStops.size})..."
                     )
                 }
@@ -778,21 +831,26 @@ class RouteViewModel(
                     stops = geocodedStops,
                     sourceName = extraction.fileName,
                     customRouteName = routeTitle,
-                    extractedDeparture = extractedDeparture
+                    extractedDeparture = extractedDeparture,
+                    manifestVerification = verification
                 )
 
                 val pinnedTotal = geocodedStops.count { it.latitude != null && it.longitude != null }
                 val unlocatedTotal = geocodedStops.size - pinnedTotal
-                val completionSummary = if (unlocatedTotal == 0) {
-                    "All ${geocodedStops.size} deliveries pinned and verified on map!"
-                } else {
-                    "Pinned $pinnedTotal of ${geocodedStops.size} stops ($unlocatedTotal need address check)"
+                val completionSummary = when {
+                    !verification.isVerifiedMatch ->
+                        "${verification.summaryLabel} · $pinnedTotal/${geocodedStops.size} pinned"
+                    unlocatedTotal == 0 ->
+                        "${verification.summaryLabel.ifBlank { "All ${geocodedStops.size} deliveries" }} · all pinned on map!"
+                    else ->
+                        "Pinned $pinnedTotal of ${geocodedStops.size} stops ($unlocatedTotal need address check)"
                 }
 
                 _liveImportState.update { cur ->
                     cur.copy(
                         phase = LiveImportPhase.COMPLETED,
                         stops = geocodedStops,
+                        verification = verification,
                         statusMessage = completionSummary
                     )
                 }
@@ -881,6 +939,12 @@ class RouteViewModel(
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             val appCtx = getApplication<Application>()
             val inspectedByUri = addedUris.associate { uri ->
+                runCatching {
+                    appCtx.contentResolver.takePersistableUriPermission(
+                        uri,
+                        Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    )
+                }
                 uri.toString() to PhotoManifestExtractor.inspectPhotoMetadata(appCtx, uri)
             }
             _capturedRoutePhotos.update { cur ->
@@ -955,6 +1019,7 @@ class RouteViewModel(
                 )
 
                 val parsedStops = extraction.stops.map { it.copy(delivered = false, deliveredAt = null) }
+                val verification = extraction.verification
                 val routeTitle = if (parsedStops.isNotEmpty()) {
                     "Scanned Route (${parsedStops.size} Stops)"
                 } else {
@@ -968,6 +1033,7 @@ class RouteViewModel(
                         phase = LiveImportPhase.ERROR,
                         sourceName = extraction.sourceName,
                         pageCount = extraction.photoCount,
+                        verification = verification,
                         statusMessage = "No structured delivery stops detected",
                         errorMessage = "Scanned ${extraction.photoCount} photo(s) but couldn't match customer stops. Ensure the customer name, address, or Order ID text is crisp and well-lit, or retake in landscape/portrait."
                     )
@@ -984,6 +1050,7 @@ class RouteViewModel(
                     pageCount = extraction.photoCount,
                     extractedDeparture = extraction.extractedDeparture,
                     stops = emptyList(),
+                    verification = verification,
                     statusMessage = "Ordered ${parsedStops.size} deliveries across ${extraction.photoCount} photo(s)..."
                 )
 
@@ -1005,13 +1072,15 @@ class RouteViewModel(
                     stops = parsedStops,
                     sourceName = extraction.sourceName,
                     customRouteName = routeTitle,
-                    extractedDeparture = extraction.extractedDeparture
+                    extractedDeparture = extraction.extractedDeparture,
+                    manifestVerification = verification
                 )
 
                 _liveImportState.update { cur ->
                     cur.copy(
                         phase = LiveImportPhase.GEOCODING_PINS,
                         stops = parsedStops,
+                        verification = verification,
                         statusMessage = "Locating addresses & placing pins on map (0/${parsedStops.size})..."
                     )
                 }
@@ -1040,7 +1109,8 @@ class RouteViewModel(
                     stops = geocodedStops,
                     sourceName = extraction.sourceName,
                     customRouteName = routeTitle,
-                    extractedDeparture = extraction.extractedDeparture
+                    extractedDeparture = extraction.extractedDeparture,
+                    manifestVerification = verification
                 )
 
                 val pinnedTotal = geocodedStops.count { it.latitude != null && it.longitude != null }
@@ -1055,6 +1125,7 @@ class RouteViewModel(
                     cur.copy(
                         phase = LiveImportPhase.COMPLETED,
                         stops = geocodedStops,
+                        verification = verification,
                         statusMessage = completionSummary
                     )
                 }
@@ -1089,7 +1160,8 @@ class RouteViewModel(
                 stops = state.stops,
                 sourceName = state.sourceName.ifBlank { "PDF Manifest" },
                 customRouteName = state.customRouteName,
-                extractedDeparture = state.extractedDeparture
+                extractedDeparture = state.extractedDeparture,
+                manifestVerification = state.verification
             )
             _liveImportState.value = LiveImportState()
             startBackgroundGeocodingForActiveDraft()
@@ -1107,7 +1179,8 @@ class RouteViewModel(
             stops = state.stops,
             sourceName = state.sourceName.ifBlank { "PDF Manifest" },
             customRouteName = state.customRouteName,
-            extractedDeparture = state.extractedDeparture
+            extractedDeparture = state.extractedDeparture,
+            manifestVerification = state.verification
         )
         _liveImportState.value = LiveImportState()
         clearCapturedPhotos()
@@ -1194,7 +1267,8 @@ class RouteViewModel(
         stops: List<DeliveryStop>,
         sourceName: String,
         customRouteName: String?,
-        extractedDeparture: String?
+        extractedDeparture: String?,
+        manifestVerification: ManifestDropVerification? = null
     ): RouteDraft {
         if (activeDraft.value?.isRecordingGps == true) {
             stopRouteTracking()
@@ -1212,7 +1286,8 @@ class RouteViewModel(
             wasDepartureAutoExtracted = extractedDeparture != null,
             defaultDwellMinutes = preferences.value.defaultDwellMinutes,
             restStopCount = preferences.value.defaultRestStopCount,
-            speedLimitMph = 30f
+            speedLimitMph = 30f,
+            manifestVerification = manifestVerification
         )
         repository.setDraft(draft)
         _gpsStatusMessage.value = "Tap Navigate on any stop to auto-record GPS & speed"
@@ -1227,11 +1302,16 @@ class RouteViewModel(
         val parsed = DeliveryParser.parseDeliveryList(text)
             .map { it.copy(delivered = false, deliveredAt = null) }
         val extractedDeparture = DeliveryParser.extractDepartureTime(text)
+        val verification = ManifestVerifier.verifyDrops(
+            rawTextSources = listOf(text),
+            extractedStops = parsed
+        )
         val draft = createOrReplaceDraftFromStops(
             stops = parsed,
             sourceName = sourceName,
             customRouteName = customRouteName,
-            extractedDeparture = extractedDeparture
+            extractedDeparture = extractedDeparture,
+            manifestVerification = verification
         )
         if (parsed.isNotEmpty()) {
             startBackgroundGeocodingForActiveDraft()
@@ -1733,6 +1813,8 @@ class RouteViewModel(
         _videoExportTargetRouteId.value = targetRouteId
         _exportedVideoResult.value = null
         _videoExportError.value = null
+        _isSavingToGallery.value = false
+        _savedToGalleryStatus.value = null
         val trackSize = getExportTargetTrack(targetRouteId).size
         val defaultSource = if (preferActualTrack && trackSize >= 2) "actual" else "planned"
         _videoExportSettings.value = _videoExportSettings.value.copy(videoSource = defaultSource)
@@ -1742,6 +1824,7 @@ class RouteViewModel(
     fun closeVideoExportDialog() {
         videoExportJob?.cancel()
         _isExportingVideo.value = false
+        _isSavingToGallery.value = false
         _isVideoExportDialogOpen.value = false
     }
 
@@ -1763,12 +1846,16 @@ class RouteViewModel(
 
         val routeName = saved?.name ?: draft?.name ?: "Delivery Route"
         val stops = saved?.stops ?: draft?.stops ?: emptyList()
+        val startStop = saved?.startStop ?: draft?.startStop
+        val endStop = saved?.endStop ?: draft?.endStop
         val plannedPath = saved?.path ?: draft?.path ?: emptyList()
         val actualTrack = saved?.actualTrack ?: draft?.actualTrack ?: emptyList()
         val speedLimit = saved?.speedLimitMph ?: draft?.speedLimitMph ?: 30f
 
         _exportedVideoResult.value = null
         _videoExportError.value = null
+        _isSavingToGallery.value = false
+        _savedToGalleryStatus.value = null
         _isExportingVideo.value = true
         _videoExportProgress.value = 0.02f
         _videoExportStage.value = "Preparing route telemetry & video encoder..."
@@ -1779,6 +1866,8 @@ class RouteViewModel(
                     context = getApplication(),
                     routeName = routeName,
                     stops = stops,
+                    startStop = startStop,
+                    endStop = endStop,
                     plannedPath = plannedPath,
                     actualTrack = actualTrack,
                     speedLimitMph = speedLimit,
@@ -1804,9 +1893,16 @@ class RouteViewModel(
         }
     }
 
-    fun saveExportedVideoToGallery(): Boolean {
-        val file = _exportedVideoResult.value?.file ?: return false
-        return RouteVideoExporter.saveVideoToDeviceGallery(getApplication(), file) != null
+    fun saveExportedVideoToGallery() {
+        val file = _exportedVideoResult.value?.file ?: return
+        if (_isSavingToGallery.value) return
+        _isSavingToGallery.value = true
+        _savedToGalleryStatus.value = null
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val savedUri = RouteVideoExporter.saveVideoToDeviceGallery(getApplication(), file)
+            _savedToGalleryStatus.value = savedUri != null
+            _isSavingToGallery.value = false
+        }
     }
 
     fun shareExportedVideo(context: Context) {

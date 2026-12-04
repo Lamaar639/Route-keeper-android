@@ -99,7 +99,7 @@ fun CameraRouteCaptureDialog(
 
     var cameraError by remember { mutableStateOf<String?>(null) }
 
-    lateinit var launchCameraCapture: () -> Unit
+    val launchCameraCaptureRef = remember { mutableStateOf<(() -> Unit)?>(null) }
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -109,7 +109,7 @@ fun CameraRouteCaptureDialog(
             cameraError = null
             viewModel.addCapturedPhotoUri(capturedUri)
             if (continuousMultiShot) {
-                launchCameraCapture()
+                launchCameraCaptureRef.value?.invoke()
             }
         }
     }
@@ -123,7 +123,7 @@ fun CameraRouteCaptureDialog(
         }
     }
 
-    launchCameraCapture = {
+    val launchCameraCapture: () -> Unit = {
         try {
             cameraError = null
             val outUri = PhotoManifestExtractor.createCaptureOutputUri(context)
@@ -137,6 +137,7 @@ fun CameraRouteCaptureDialog(
             cameraError = e.localizedMessage ?: "Unable to launch camera."
         }
     }
+    launchCameraCaptureRef.value = launchCameraCapture
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -647,8 +648,18 @@ private suspend fun loadThumbnailBitmap(context: Context, uri: Uri): ImageBitmap
 
         val matrix = Matrix()
         when (orientation) {
-            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
             ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
             ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
         }
         val upright = if (!matrix.isIdentity) {

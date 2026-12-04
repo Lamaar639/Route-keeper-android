@@ -9,6 +9,7 @@ import android.provider.OpenableColumns
 import androidx.exifinterface.media.ExifInterface
 import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.model.DeliveryTimeWindow
+import com.example.routekeeper.data.model.ManifestDropVerification
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.Text
 import com.google.mlkit.vision.text.TextRecognition
@@ -42,7 +43,8 @@ data class PhotoManifestExtractionResult(
     val stops: List<DeliveryStop>,
     val extractedDeparture: String?,
     val photoSummaries: List<PhotoExtractionSummary>,
-    val reconstructedText: String
+    val reconstructedText: String,
+    val verification: ManifestDropVerification? = null
 )
 
 internal data class OcrWordBox(
@@ -180,6 +182,24 @@ object PhotoManifestExtractor {
         }
 
         mergeAndOrderPhotoExtractions(extractions)
+    }
+
+    internal suspend fun extractSinglePhotoFromBitmap(
+        bitmap: Bitmap,
+        photoIndex: Int,
+        displayName: String
+    ): SinglePhotoExtraction {
+        val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+        return try {
+            recognizeAndReconstructPhoto(
+                recognizer = recognizer,
+                bitmap = bitmap,
+                photoIndex = photoIndex,
+                displayName = displayName
+            )
+        } finally {
+            runCatching { recognizer.close() }
+        }
     }
 
     private suspend fun recognizeAndReconstructPhoto(
@@ -473,8 +493,8 @@ object PhotoManifestExtractor {
             .filter { it.text.length >= 2 }
             .map { ((it.right - it.left).coerceAtLeast(2f) * xScale) / it.text.length.toFloat() }
             .sorted()
-        val medianCharW = if (charWidths.isNotEmpty()) charWidths[charWidths.size / 2].coerceIn(3.0f, 8.0f) else 5.0f
-        val columnGapThreshold = maxOf(8.5f, medianCharW * 2.1f).coerceAtMost(12.5f)
+        val medianCharW = if (charWidths.isNotEmpty()) charWidths[charWidths.size / 2].coerceIn(3.0f, 16.0f) else 5.0f
+        val columnGapThreshold = maxOf(8.5f, medianCharW * 1.95f).coerceAtMost(28.0f)
 
         val glyphs = rotatedWords.map { w ->
             val normX = 36f + (w.left - minTextLeft) * xScale
@@ -605,13 +625,24 @@ object PhotoManifestExtractor {
         val minAnchorX = orderAnchors.minOfOrNull { it.x }
 
         val leftColMaxX = if (minAnchorX != null) {
-            (minAnchorX - 6f).coerceIn(0f, pageWidth * 0.28f)
+            val leftDropOrClock = spans.filter {
+                it.x < minAnchorX - 4f &&
+                    (it.text.trim().matches(Regex("""^(?:Stop\s*#|Drop\s*#)?#?\d{1,3}[.)]?$""", RegexOption.IGNORE_CASE)) ||
+                        it.text.trim().matches(Regex("""^\d{1,2}:\d{2}(?:\s*[-–]\s*\d{1,2}:\d{2})?$""")))
+            }
+            val rightEdgeOfLeftCol = leftDropOrClock.maxOfOrNull { it.x + (it.text.length * 5.2f) }
+            if (rightEdgeOfLeftCol != null && rightEdgeOfLeftCol < minAnchorX) {
+                ((rightEdgeOfLeftCol + minAnchorX) / 2f).coerceIn(0f, pageWidth * 0.28f)
+            } else {
+                // No left drop/slot column to the left of the center customer column
+                0f
+            }
         } else {
             // Even without Order IDs, look for left-margin drop numbers / clock tokens vs wider body text
             val leftDropOrClockMax = spans
                 .filter {
                     it.x < pageWidth * 0.24f &&
-                        (it.text.trim().matches(Regex("""^(?:Stop\s*#|Drop\s*#)?\d{1,3}$""", RegexOption.IGNORE_CASE)) ||
+                        (it.text.trim().matches(Regex("""^(?:Stop\s*#|Drop\s*#)?#?\d{1,3}[.)]?$""", RegexOption.IGNORE_CASE)) ||
                             it.text.trim().matches(Regex("""^\d{1,2}:\d{2}(?:\s*[-–]\s*\d{1,2}:\d{2})?$""")))
                 }
                 .maxOfOrNull { it.x }
@@ -907,6 +938,20 @@ object PhotoManifestExtractor {
                     records[fuzzyIdx] = target.copy(
                         stop = enrichStopFromOrphanFragment(target.stop, orphan)
                     )
+                } else if (ext.photoIndex > 0) {
+                    // Adjacent fallback: stitch onto the last stop from the immediately preceding photo if incomplete
+                    val prevLastIdx = records.indexOfLast { it.photoIndex == ext.photoIndex - 1 }
+                    if (prevLastIdx >= 0) {
+                        val prevStop = records[prevLastIdx].stop
+                        val looksIncomplete = !UK_POSTCODE_REGEX.containsMatchIn(prevStop.address) ||
+                            prevStop.phone.isBlank() || prevStop.phone == "N/A" ||
+                            prevStop.timeWindow == null
+                        if (looksIncomplete) {
+                            records[prevLastIdx] = records[prevLastIdx].copy(
+                                stop = enrichStopFromOrphanFragment(prevStop, orphan)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -968,13 +1013,21 @@ object PhotoManifestExtractor {
             "${extractions.size} Route Photos"
         }
 
+        val rawVerificationSources = extractions.flatMap { listOfNotNull(it.rawText, it.reconstructedText, it.leadingOrphanText) } +
+            listOf(combinedText)
+        val verification = ManifestVerifier.verifyDrops(
+            rawTextSources = rawVerificationSources,
+            extractedStops = orderedStops
+        )
+
         return PhotoManifestExtractionResult(
             sourceName = sourceLabel,
             photoCount = extractions.size,
             stops = orderedStops,
             extractedDeparture = routeDeparture,
             photoSummaries = photoSummaries,
-            reconstructedText = combinedText
+            reconstructedText = combinedText,
+            verification = verification
         )
     }
 

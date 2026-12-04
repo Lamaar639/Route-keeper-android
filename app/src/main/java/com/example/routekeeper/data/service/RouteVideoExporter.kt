@@ -3,11 +3,13 @@ package com.example.routekeeper.data.service
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaCodec
@@ -24,6 +26,9 @@ import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.model.GpsBreadcrumb
 import com.example.routekeeper.data.model.VideoExportSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -32,12 +37,13 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlin.coroutines.coroutineContext
+import kotlin.math.abs
 import kotlin.math.atan2
-import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.roundToInt
-import kotlin.math.sin
 
 data class ExportedVideoResult(
     val file: File,
@@ -48,17 +54,254 @@ data class ExportedVideoResult(
     val speedingCount: Int
 )
 
+internal data class VideoTileCoord(
+    val z: Int,
+    val x: Int,
+    val y: Int
+)
+
+internal data class VideoCameraPlan(
+    val overviewCenter: Coordinate,
+    val overviewZoom: Double,
+    val overviewTileZoom: Int,
+    val followZoom: Double,
+    val followTileZoom: Int,
+    val tileCoords: List<VideoTileCoord>
+)
+
+internal data class VideoViewportLayout(
+    val scale: Float,
+    val logicalW: Float,
+    val logicalH: Float,
+    val hudBottom: Float,
+    val panelTop: Float,
+    val panelBottom: Float,
+    val mapTop: Float,
+    val mapBottom: Float,
+    val safeCenterX: Float,
+    val safeCenterY: Float,
+    val safeWidth: Float,
+    val safeHeight: Float,
+    val hasBottomOverlay: Boolean
+)
+
 object RouteVideoExporter {
 
     private const val MIME_TYPE = MediaFormat.MIMETYPE_VIDEO_AVC
     private const val FPS = 20
     private const val I_FRAME_INTERVAL = 1
-    private const val BIT_RATE = 2_400_000
+    private const val TILE_SIZE = 256.0
+    private const val MAX_VIDEO_TILES = 72
+
+    internal fun computeViewportLayout(
+        width: Int,
+        height: Int,
+        settings: VideoExportSettings
+    ): VideoViewportLayout {
+        val scale = min(width, height) / 720f
+        val logicalW = width / scale
+        val logicalH = height / scale
+        val hasBottomOverlay = settings.showSpeedTelemetry || settings.showSpeedometer
+        val hasFooterBar = settings.showScrubBar || settings.showWatermark
+
+        val hudBottom = if (settings.showCockpitHud) 120f else 20f
+        val panelBottom = logicalH - (if (hasFooterBar) 48f else 20f)
+        val panelHeight = when {
+            settings.showSpeedometer && settings.showSpeedTelemetry -> if (logicalH <= 740f) 204f else 238f
+            settings.showSpeedTelemetry -> if (logicalH <= 740f) 160f else 188f
+            settings.showSpeedometer -> 108f
+            else -> 0f
+        }
+        val panelTop = if (hasBottomOverlay) panelBottom - panelHeight else panelBottom
+
+        val mapTop = hudBottom + 16f
+        val mapBottom = max(mapTop + 140f, if (hasBottomOverlay) panelTop - 16f else panelBottom - 8f)
+        val safeWidth = max(logicalW * 0.88f, 220f)
+        val safeHeight = max(mapBottom - mapTop, 140f)
+
+        return VideoViewportLayout(
+            scale = scale,
+            logicalW = logicalW,
+            logicalH = logicalH,
+            hudBottom = hudBottom,
+            panelTop = panelTop,
+            panelBottom = panelBottom,
+            mapTop = mapTop,
+            mapBottom = mapBottom,
+            safeCenterX = logicalW / 2f,
+            safeCenterY = (mapTop + mapBottom) / 2f,
+            safeWidth = safeWidth,
+            safeHeight = safeHeight,
+            hasBottomOverlay = hasBottomOverlay
+        )
+    }
+
+    internal fun computeOverviewCamera(
+        points: List<Coordinate>,
+        safeWidth: Float,
+        safeHeight: Float
+    ): Pair<Coordinate, Double> {
+        if (points.isEmpty()) {
+            return Coordinate(51.5074, -0.1278) to 13.0
+        }
+        val minLat = points.minOf { it.latitude }
+        val maxLat = points.maxOf { it.latitude }
+        val minLon = points.minOf { it.longitude }
+        val maxLon = points.maxOf { it.longitude }
+        val center = Coordinate((minLat + maxLat) / 2.0, (minLon + maxLon) / 2.0)
+
+        if (points.size == 1 || (abs(maxLat - minLat) < 0.0004 && abs(maxLon - minLon) < 0.0004)) {
+            return center to 15.6
+        }
+
+        val targetW = max(safeWidth.toDouble(), 240.0) * 0.82
+        val targetH = max(safeHeight.toDouble(), 160.0) * 0.80
+
+        var step = 16.5
+        while (step >= 8.0) {
+            val dx = abs(OsmTileLoader.lonToWorldX(maxLon, step) - OsmTileLoader.lonToWorldX(minLon, step))
+            val dy = abs(OsmTileLoader.latToWorldY(minLat, step) - OsmTileLoader.latToWorldY(maxLat, step))
+            if (dx <= targetW && dy <= targetH) {
+                return center to step
+            }
+            step -= 0.15
+        }
+        return center to 8.0
+    }
+
+    internal fun computeVisibleTiles(
+        camCenterLat: Double,
+        camCenterLon: Double,
+        viewZoom: Double,
+        tileZoom: Int,
+        logicalW: Float,
+        logicalH: Float,
+        safeCenterX: Float,
+        safeCenterY: Float
+    ): List<VideoTileCoord> {
+        val z = tileZoom.coerceIn(0, 18)
+        val maxTile = 1 shl z
+        val zoomFactor = 2.0.pow(viewZoom - z.toDouble())
+        val camWorldX = OsmTileLoader.lonToWorldX(camCenterLon, z.toDouble())
+        val camWorldY = OsmTileLoader.latToWorldY(camCenterLat, z.toDouble())
+
+        val worldLeft = camWorldX + (0.0 - safeCenterX) / zoomFactor
+        val worldRight = camWorldX + (logicalW.toDouble() - safeCenterX) / zoomFactor
+        val worldTop = camWorldY + (0.0 - safeCenterY) / zoomFactor
+        val worldBottom = camWorldY + (logicalH.toDouble() - safeCenterY) / zoomFactor
+
+        val minTx = floor(worldLeft / TILE_SIZE).toInt()
+        val maxTx = floor(worldRight / TILE_SIZE).toInt()
+        val minTy = floor(worldTop / TILE_SIZE).toInt().coerceIn(0, maxTile - 1)
+        val maxTy = floor(worldBottom / TILE_SIZE).toInt().coerceIn(0, maxTile - 1)
+
+        if (minTx > maxTx || minTy > maxTy) return emptyList()
+        val result = ArrayList<VideoTileCoord>((maxTx - minTx + 1) * (maxTy - minTy + 1))
+        for (ty in minTy..maxTy) {
+            for (rawTx in minTx..maxTx) {
+                val wrappedX = ((rawTx % maxTile) + maxTile) % maxTile
+                result.add(VideoTileCoord(z = z, x = wrappedX, y = ty))
+            }
+        }
+        return result
+    }
+
+    internal fun buildCameraAndTilePlan(
+        allPoints: List<Coordinate>,
+        track: List<GpsBreadcrumb>,
+        layout: VideoViewportLayout,
+        cameraMode: String
+    ): VideoCameraPlan {
+        val (overviewCenter, overviewZoom) = computeOverviewCamera(
+            points = allPoints,
+            safeWidth = layout.safeWidth,
+            safeHeight = layout.safeHeight
+        )
+        val overviewTileZoom = overviewZoom.roundToInt().coerceIn(8, 16)
+
+        val isDynamic = cameraMode == "dynamic-follow" && track.size >= 2
+        var followZoom = if (isDynamic) {
+            max(overviewZoom + 1.35, 14.8).coerceIn(13.0, 16.0)
+        } else {
+            overviewZoom
+        }
+        var followTileZoom = followZoom.roundToInt().coerceIn(8, 16)
+
+        val uniqueTiles = LinkedHashSet<VideoTileCoord>()
+
+        fun collectOverviewTiles(z: Int, vz: Double): List<VideoTileCoord> = computeVisibleTiles(
+            camCenterLat = overviewCenter.latitude,
+            camCenterLon = overviewCenter.longitude,
+            viewZoom = vz,
+            tileZoom = z,
+            logicalW = layout.logicalW,
+            logicalH = layout.logicalH,
+            safeCenterX = layout.safeCenterX,
+            safeCenterY = layout.safeCenterY
+        )
+
+        if (isDynamic) {
+            val sampleSteps = 45
+            while (true) {
+                val candidate = LinkedHashSet<VideoTileCoord>()
+                for (s in 0 until sampleSteps) {
+                    val floatIdx = (s.toDouble() / max(1, sampleSteps - 1)) * (track.size - 1)
+                    val idx = floatIdx.toInt().coerceIn(0, track.lastIndex)
+                    val nextIdx = min(idx + 1, track.lastIndex)
+                    val frac = floatIdx - idx
+                    val a = track[idx]
+                    val b = track[nextIdx]
+                    val interpLat = a.latitude + (b.latitude - a.latitude) * frac
+                    val interpLon = a.longitude + (b.longitude - a.longitude) * frac
+                    candidate.addAll(
+                        computeVisibleTiles(
+                            camCenterLat = interpLat,
+                            camCenterLon = interpLon,
+                            viewZoom = followZoom,
+                            tileZoom = followTileZoom,
+                            logicalW = layout.logicalW,
+                            logicalH = layout.logicalH,
+                            safeCenterX = layout.safeCenterX,
+                            safeCenterY = layout.safeCenterY
+                        )
+                    )
+                }
+                if (candidate.size <= MAX_VIDEO_TILES || followTileZoom <= overviewTileZoom || followTileZoom <= 10) {
+                    uniqueTiles.addAll(candidate)
+                    break
+                }
+                followZoom = (followZoom - 0.8).coerceAtLeast(overviewZoom)
+                followTileZoom = followZoom.roundToInt().coerceIn(8, 16)
+            }
+        }
+
+        // Always add overview tiles (plus ancestor zoom - 1 fallback tiles) so panning/zooming never leaves gaps
+        val overviewTiles = collectOverviewTiles(overviewTileZoom, overviewZoom)
+        uniqueTiles.addAll(overviewTiles)
+
+        if (overviewTileZoom > 8) {
+            val backupZoom = overviewTileZoom - 1
+            for (t in overviewTiles) {
+                uniqueTiles.add(VideoTileCoord(z = backupZoom, x = t.x / 2, y = t.y / 2))
+            }
+        }
+
+        return VideoCameraPlan(
+            overviewCenter = overviewCenter,
+            overviewZoom = overviewZoom,
+            overviewTileZoom = overviewTileZoom,
+            followZoom = followZoom,
+            followTileZoom = followTileZoom,
+            tileCoords = uniqueTiles.toList()
+        )
+    }
 
     suspend fun exportRouteVideo(
         context: Context,
         routeName: String,
         stops: List<DeliveryStop>,
+        startStop: DeliveryStop? = null,
+        endStop: DeliveryStop? = null,
         plannedPath: List<Coordinate>,
         actualTrack: List<GpsBreadcrumb>,
         speedLimitMph: Float,
@@ -100,13 +343,13 @@ object RouteVideoExporter {
         val filename = "${safeName}_${suffix}_$stamp.mp4"
         val outFile = File(exportsDir, filename)
 
-        onProgress(0.05f, "Configuring MP4 video encoder (${width}x$height)...")
-
         val totalFrames = (settings.durationSeconds * FPS).coerceIn(100, 1200)
 
-        // Build coordinate bounds covering stops, planned path, and actual GPS track
+        // Build coordinate bounds covering depots, stops, planned path, and actual GPS track
         val allPoints = mutableListOf<Coordinate>()
+        startStop?.let { if (it.latitude != null && it.longitude != null) allPoints.add(Coordinate(it.latitude, it.longitude)) }
         stops.forEach { if (it.latitude != null && it.longitude != null) allPoints.add(Coordinate(it.latitude, it.longitude)) }
+        endStop?.let { if (it.latitude != null && it.longitude != null) allPoints.add(Coordinate(it.latitude, it.longitude)) }
         allPoints.addAll(plannedPath)
         actualTrack.forEach { allPoints.add(Coordinate(it.latitude, it.longitude)) }
 
@@ -114,24 +357,18 @@ object RouteVideoExporter {
             allPoints.add(Coordinate(51.5074, -0.1278))
         }
 
-        val minLat = allPoints.minOf { it.latitude }
-        val maxLat = allPoints.maxOf { it.latitude }
-        val minLon = allPoints.minOf { it.longitude }
-        val maxLon = allPoints.maxOf { it.longitude }
-        val latPad = max((maxLat - minLat) * 0.16, 0.004)
-        val lonPad = max((maxLon - minLon) * 0.16, 0.004)
-
-        val bMinLat = minLat - latPad
-        val bMaxLat = maxLat + latPad
-        val bMinLon = minLon - lonPad
-        val bMaxLon = maxLon + lonPad
-
         // Prepare track points to animate along
         val trackBreadcrumbs: List<GpsBreadcrumb> = if (useActual) {
             actualTrack
         } else {
-            val baseCoords = if (plannedPath.size >= 2) plannedPath else stops.mapNotNull {
-                if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null
+            val baseCoords = if (plannedPath.size >= 2) {
+                plannedPath
+            } else {
+                buildList {
+                    startStop?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                    stops.forEach { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                    endStop?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
+                }
             }
             baseCoords.mapIndexed { idx, c ->
                 GpsBreadcrumb(
@@ -148,6 +385,23 @@ object RouteVideoExporter {
                 )
             }
         }
+
+        val layout = computeViewportLayout(width, height, settings)
+        val cameraPlan = buildCameraAndTilePlan(
+            allPoints = allPoints,
+            track = trackBreadcrumbs,
+            layout = layout,
+            cameraMode = settings.cameraMode
+        )
+
+        // Pre-fetch & cache all visible OpenStreetMap street tiles so every frame paints crisp roads & labels
+        val loadedTiles = preloadTilesForVideo(
+            context = context.applicationContext,
+            coords = cameraPlan.tileCoords,
+            onProgress = onProgress
+        )
+
+        onProgress(0.18f, "Configuring MP4 video encoder (${width}x$height)...")
 
         val maxSpeedRecorded = if (actualTrack.isNotEmpty()) actualTrack.maxOf { it.speedMph } else 0f
         val speedingCount = actualTrack.count { it.isSpeeding || it.speedMph > it.speedLimitMph }
@@ -175,20 +429,19 @@ object RouteVideoExporter {
             val bufferInfo = MediaCodec.BufferInfo()
 
             val painter = VideoFramePainter(
-                width = width,
-                height = height,
+                layout = layout,
                 routeName = routeName,
                 stops = stops,
+                startStop = startStop,
+                endStop = endStop,
                 plannedPath = plannedPath,
                 track = trackBreadcrumbs,
                 useActual = useActual,
                 speedLimitMph = speedLimitMph,
                 useKmh = useKmh,
                 settings = settings,
-                bMinLat = bMinLat,
-                bMaxLat = bMaxLat,
-                bMinLon = bMinLon,
-                bMaxLon = bMaxLon
+                cameraPlan = cameraPlan,
+                tileCache = loadedTiles
             )
 
             for (frameIdx in 0 until totalFrames) {
@@ -210,11 +463,11 @@ object RouteVideoExporter {
                 }, isMuxerStarted = { muxerStarted })
 
                 if (frameIdx % 10 == 0 || frameIdx == totalFrames - 1) {
-                    val pct = 0.08f + (progress * 0.87f)
+                    val pct = 0.20f + (progress * 0.76f)
                     val stage = when {
-                        useActual && progress < 0.3f -> "Rendering actual GPS route & OSM road limits (${(progress * 100).toInt()}%)..."
-                        useActual -> "Embedding GPS speed telemetry & speeding markers (${(progress * 100).toInt()}%)..."
-                        else -> "Rendering planned route animation (${(progress * 100).toInt()}%)..."
+                        useActual && progress < 0.3f -> "Rendering OSM street tiles & GPS track (${(progress * 100).toInt()}%)..."
+                        useActual -> "Embedding speed telemetry & map overlays (${(progress * 100).toInt()}%)..."
+                        else -> "Rendering planned route over OSM map (${(progress * 100).toInt()}%)..."
                     }
                     onProgress(pct, stage)
                 }
@@ -263,6 +516,47 @@ object RouteVideoExporter {
             speedingCount = speedingCount
         )
     }
+
+    private suspend fun preloadTilesForVideo(
+        context: Context,
+        coords: List<VideoTileCoord>,
+        onProgress: (Float, String) -> Unit
+    ): Map<String, Bitmap> {
+        if (coords.isEmpty()) return emptyMap()
+        val result = HashMap<String, Bitmap>(coords.size)
+        val total = coords.size
+        var completed = 0
+
+        onProgress(0.03f, "Loading street map tiles (0/$total)...")
+        for (batch in coords.chunked(6)) {
+            coroutineContext.ensureActive()
+            val loadedBatch = coroutineScope {
+                batch.map { tile ->
+                    async {
+                        val bmp = OsmTileLoader.loadTile(
+                            context = context,
+                            z = tile.z,
+                            x = tile.x,
+                            y = tile.y,
+                            lowDetail = false
+                        )
+                        tile to bmp
+                    }
+                }.awaitAll()
+            }
+            for ((tile, bmp) in loadedBatch) {
+                completed++
+                if (bmp != null && !bmp.isRecycled) {
+                    result[tileKey(tile.z, tile.x, tile.y)] = bmp
+                }
+            }
+            val pct = 0.03f + (completed.toFloat() / total.toFloat()) * 0.14f
+            onProgress(pct, "Loading street map tiles ($completed/$total)...")
+        }
+        return result
+    }
+
+    private fun tileKey(z: Int, x: Int, y: Int): String = "$z/$x/$y"
 
     private fun drainEncoder(
         codec: MediaCodec,
@@ -354,32 +648,34 @@ object RouteVideoExporter {
 }
 
 private class VideoFramePainter(
-    private val width: Int,
-    private val height: Int,
+    private val layout: VideoViewportLayout,
     private val routeName: String,
     private val stops: List<DeliveryStop>,
+    private val startStop: DeliveryStop?,
+    private val endStop: DeliveryStop?,
     private val plannedPath: List<Coordinate>,
     private val track: List<GpsBreadcrumb>,
     private val useActual: Boolean,
     private val speedLimitMph: Float,
     private val useKmh: Boolean,
     private val settings: VideoExportSettings,
-    private val bMinLat: Double,
-    private val bMaxLat: Double,
-    private val bMinLon: Double,
-    private val bMaxLon: Double
+    private val cameraPlan: VideoCameraPlan,
+    private val tileCache: Map<String, Bitmap>
 ) {
     private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EEF2EA") }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#DCE4D4")
         strokeWidth = 2f
     }
+    private val tilePaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        isDither = true
+    }
     private val plannedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#93C5FD")
-        strokeWidth = 6f
+        color = Color.parseColor("#2563EB")
+        strokeWidth = 7f
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        pathEffect = DashPathEffect(floatArrayOf(14f, 10f), 0f)
+        strokeJoin = Paint.Join.ROUND
     }
     private val trackSafePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#10B981")
@@ -427,11 +723,19 @@ private class VideoFramePainter(
         color = Color.argb(120, 250, 204, 21)
     }
     private val labelBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(225, 255, 255, 255)
+        color = Color.argb(232, 255, 255, 255)
     }
     private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#1A2E27")
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+    }
+    private val osmBadgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(190, 255, 255, 255)
+    }
+    private val osmBadgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.parseColor("#1F2937")
+        textSize = 11f
+        typeface = Typeface.create(Typeface.DEFAULT, Typeface.NORMAL)
     }
     private val slotBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#4F46E5")
@@ -458,37 +762,26 @@ private class VideoFramePainter(
         strokeCap = Paint.Cap.ROUND
     }
 
-    private val scale = min(width, height) / 720f
-    private val logicalW = width / scale
-    private val logicalH = height / scale
-
-    private val hasBottomOverlay = settings.showSpeedTelemetry || settings.showSpeedometer
-    private val hasFooterBar = settings.showScrubBar || settings.showWatermark
-
-    private val hudBottom = if (settings.showCockpitHud) 120f else 20f
-    private val panelBottom = logicalH - (if (hasFooterBar) 48f else 20f)
-    private val panelHeight = when {
-        settings.showSpeedometer && settings.showSpeedTelemetry -> if (logicalH <= 740f) 204f else 238f
-        settings.showSpeedTelemetry -> if (logicalH <= 740f) 160f else 188f
-        settings.showSpeedometer -> 108f
-        else -> 0f
-    }
-    private val panelTop = if (hasBottomOverlay) panelBottom - panelHeight else panelBottom
-
-    private val mapTop = hudBottom + 16f
-    private val mapBottom = max(mapTop + 140f, if (hasBottomOverlay) panelTop - 16f else panelBottom - 8f)
-    private val mapLeft = logicalW * 0.05f
-    private val mapRight = logicalW * 0.95f
-
     private val peakTrackLimit = if (track.isNotEmpty()) max(track.maxOf { it.speedLimitMph }, speedLimitMph) else speedLimitMph
     private val maxGraphSpeed = if (track.isNotEmpty()) max(peakTrackLimit * 1.35f, track.maxOf { it.speedMph } + 5f) else peakTrackLimit * 1.35f
 
+    private val srcRect = Rect()
+    private val dstRect = RectF()
+
     fun drawFrame(canvas: Canvas, progress: Float) {
+        val logicalW = layout.logicalW
+        val logicalH = layout.logicalH
+        val hudBottom = layout.hudBottom
+        val panelTop = layout.panelTop
+        val panelBottom = layout.panelBottom
+        val mapTop = layout.mapTop
+        val mapBottom = layout.mapBottom
+
         canvas.save()
-        canvas.scale(scale, scale)
+        canvas.scale(layout.scale, layout.scale)
         canvas.drawRect(0f, 0f, logicalW, logicalH, bgPaint)
 
-        // Subtle street grid
+        // Fallback street grid beneath tiles (shown only for areas without cached/network tiles)
         val step = 72f
         var gx = 0f
         while (gx < logicalW) {
@@ -513,11 +806,11 @@ private class VideoFramePainter(
 
         val curLat = if (curCrumb != null && nextCrumb != null) {
             curCrumb.latitude + (nextCrumb.latitude - curCrumb.latitude) * frac
-        } else curCrumb?.latitude ?: 51.5074
+        } else curCrumb?.latitude ?: cameraPlan.overviewCenter.latitude
 
         val curLon = if (curCrumb != null && nextCrumb != null) {
             curCrumb.longitude + (nextCrumb.longitude - curCrumb.longitude) * frac
-        } else curCrumb?.longitude ?: -0.1278
+        } else curCrumb?.longitude ?: cameraPlan.overviewCenter.longitude
 
         val curSpeedMph = if (curCrumb != null && nextCrumb != null) {
             curCrumb.speedMph + (nextCrumb.speedMph - curCrumb.speedMph) * frac
@@ -525,42 +818,41 @@ private class VideoFramePainter(
 
         val curSpeedKmh = curSpeedMph * 1.60934f
 
-        // Camera projection (overview vs dynamic follow)
+        // Web Mercator camera (overview vs dynamic-follow) matching OSM tile projection 1:1
         val isDynamic = settings.cameraMode == "dynamic-follow" && totalPts >= 2
-        val latSpanFull = max(bMaxLat - bMinLat, 0.005)
-        val lonSpanFull = max(bMaxLon - bMinLon, 0.005)
+        val camCenterLat = if (isDynamic) curLat else cameraPlan.overviewCenter.latitude
+        val camCenterLon = if (isDynamic) curLon else cameraPlan.overviewCenter.longitude
+        val viewZoom = if (isDynamic) cameraPlan.followZoom else cameraPlan.overviewZoom
+        val tileZoom = if (isDynamic) cameraPlan.followTileZoom else cameraPlan.overviewTileZoom
 
-        val viewLatMin: Double
-        val viewLatMax: Double
-        val viewLonMin: Double
-        val viewLonMax: Double
-        if (isDynamic) {
-            val zLat = latSpanFull * 0.45
-            val zLon = lonSpanFull * 0.45
-            viewLatMin = curLat - zLat / 2.0
-            viewLatMax = curLat + zLat / 2.0
-            viewLonMin = curLon - zLon / 2.0
-            viewLonMax = curLon + zLon / 2.0
-        } else {
-            viewLatMin = bMinLat
-            viewLatMax = bMaxLat
-            viewLonMin = bMinLon
-            viewLonMax = bMaxLon
-        }
+        val zoomFactor = 2.0.pow(viewZoom - tileZoom.toDouble())
+        val camWorldX = OsmTileLoader.lonToWorldX(camCenterLon, tileZoom.toDouble())
+        val camWorldY = OsmTileLoader.latToWorldY(camCenterLat, tileZoom.toDouble())
+
+        // 0. Draw real OpenStreetMap street tiles across the full frame
+        val drewAnyTile = drawOsmTileLayer(
+            canvas = canvas,
+            tileZoom = tileZoom,
+            zoomFactor = zoomFactor,
+            camWorldX = camWorldX,
+            camWorldY = camWorldY,
+            logicalW = logicalW,
+            logicalH = logicalH
+        )
 
         fun toScreen(lat: Double, lon: Double): Pair<Float, Float> {
-            val nx = ((lon - viewLonMin) / max(viewLonMax - viewLonMin, 0.0001)).toFloat()
-            val ny = ((viewLatMax - lat) / max(viewLatMax - viewLatMin, 0.0001)).toFloat()
-            val sx = mapLeft + nx * (mapRight - mapLeft)
-            val sy = mapTop + ny * (mapBottom - mapTop)
+            val wx = OsmTileLoader.lonToWorldX(lon, tileZoom.toDouble())
+            val wy = OsmTileLoader.latToWorldY(lat, tileZoom.toDouble())
+            val sx = layout.safeCenterX + ((wx - camWorldX) * zoomFactor).toFloat()
+            val sy = layout.safeCenterY + ((wy - camWorldY) * zoomFactor).toFloat()
             return sx to sy
         }
 
-        // Clip map entities to viewport so dynamic-follow never paints over HUD/telemetry cards
+        // Clip map entities cleanly between HUD header and bottom telemetry card
         canvas.save()
-        canvas.clipRect(mapLeft - 20f, mapTop - 12f, mapRight + 20f, mapBottom + 12f)
+        canvas.clipRect(0f, hudBottom, logicalW, if (layout.hasBottomOverlay) panelTop else logicalH)
 
-        // 1. Draw planned reference route dashed
+        // 1. Draw planned reference route
         val refCoords = if (plannedPath.size >= 2) plannedPath else stops.mapNotNull {
             if (it.latitude != null && it.longitude != null) Coordinate(it.latitude, it.longitude) else null
         }
@@ -599,8 +891,23 @@ private class VideoFramePainter(
             }
         }
 
-        // 3. Draw Stop Pins, Names & Booked Time Slots
+        // 3. Draw Depot & Stop Pins, Names & Booked Time Slots
         if (settings.showStopPins) {
+            fun drawDepotPin(depot: DeliveryStop?, badge: String, colorHex: String) {
+                if (depot?.latitude != null && depot.longitude != null) {
+                    val (dx, dy) = toScreen(depot.latitude, depot.longitude)
+                    pinPaint.color = Color.parseColor(colorHex)
+                    canvas.drawCircle(dx, dy, 17f, pinPaint)
+                    canvas.drawCircle(dx, dy, 12.5f, pinRingPaint)
+                    canvas.drawCircle(dx, dy, 9.5f, pinPaint)
+                    whiteTextPaint.textSize = 13f
+                    whiteTextPaint.textAlign = Paint.Align.CENTER
+                    canvas.drawText(badge, dx, dy + 4.5f, whiteTextPaint)
+                }
+            }
+            drawDepotPin(startStop, "S", "#0D9488")
+            drawDepotPin(endStop, "E", "#475569")
+
             stops.forEachIndexed { idx, stop ->
                 if (stop.latitude != null && stop.longitude != null) {
                     val (sx, sy) = toScreen(stop.latitude, stop.longitude)
@@ -670,6 +977,17 @@ private class VideoFramePainter(
             canvas.restore()
         }
 
+        // Subtle OpenStreetMap attribution inside clear map area
+        if (drewAnyTile) {
+            val attrText = "© OpenStreetMap"
+            val tw = osmBadgeTextPaint.measureText(attrText)
+            val rightX = logicalW - 14f
+            val bottomY = mapBottom + 6f
+            val attrRect = RectF(rightX - tw - 12f, bottomY - 18f, rightX, bottomY)
+            canvas.drawRoundRect(attrRect, 6f, 6f, osmBadgePaint)
+            canvas.drawText(attrText, attrRect.left + 6f, attrRect.bottom - 5f, osmBadgeTextPaint)
+        }
+
         canvas.restore()
 
         // 5. Top Cockpit / Incident Header HUD
@@ -693,9 +1011,9 @@ private class VideoFramePainter(
         }
 
         // 6. Speeding Alert Banner + Speedometer + Embedded Speed Timeline Graph
-        if (hasBottomOverlay) {
+        if (layout.hasBottomOverlay) {
             val curRoadLimitMph = curCrumb?.speedLimitMph ?: speedLimitMph
-            val curRoadLabel = curCrumb?.roadName?.take(22)?.let { " · $it" } ?: ""
+            val curRoadLabel = curCrumb?.roadName?.take(16)?.let { " · $it" } ?: ""
             val isOverLimit = curSpeedMph > curRoadLimitMph
             val panelRect = RectF(24f, panelTop, logicalW - 24f, panelBottom)
             canvas.drawRoundRect(panelRect, 22f, 22f, if (isOverLimit) alertCardPaint else hudCardPaint)
@@ -781,5 +1099,88 @@ private class VideoFramePainter(
         }
 
         canvas.restore()
+    }
+
+    private fun drawOsmTileLayer(
+        canvas: Canvas,
+        tileZoom: Int,
+        zoomFactor: Double,
+        camWorldX: Double,
+        camWorldY: Double,
+        logicalW: Float,
+        logicalH: Float
+    ): Boolean {
+        if (tileCache.isEmpty()) return false
+        val maxTile = 1 shl tileZoom
+        val worldLeft = camWorldX + (0.0 - layout.safeCenterX) / zoomFactor
+        val worldRight = camWorldX + (logicalW.toDouble() - layout.safeCenterX) / zoomFactor
+        val worldTop = camWorldY + (0.0 - layout.safeCenterY) / zoomFactor
+        val worldBottom = camWorldY + (logicalH.toDouble() - layout.safeCenterY) / zoomFactor
+
+        val minTx = floor(worldLeft / 256.0).toInt()
+        val maxTx = floor(worldRight / 256.0).toInt()
+        val minTy = floor(worldTop / 256.0).toInt().coerceIn(0, maxTile - 1)
+        val maxTy = floor(worldBottom / 256.0).toInt().coerceIn(0, maxTile - 1)
+
+        var drewAny = false
+        for (ty in minTy..maxTy) {
+            for (rawTx in minTx..maxTx) {
+                val wrappedX = ((rawTx % maxTile) + maxTile) % maxTile
+                val left = layout.safeCenterX + ((rawTx * 256.0 - camWorldX) * zoomFactor).toFloat()
+                val top = layout.safeCenterY + ((ty * 256.0 - camWorldY) * zoomFactor).toFloat()
+                val right = layout.safeCenterX + (((rawTx + 1) * 256.0 - camWorldX) * zoomFactor).toFloat() + 0.75f
+                val bottom = layout.safeCenterY + (((ty + 1) * 256.0 - camWorldY) * zoomFactor).toFloat() + 0.75f
+                dstRect.set(left, top, right, bottom)
+
+                val exactBmp = tileCache["$tileZoom/$wrappedX/$ty"]
+                    ?: OsmTileLoader.getMemoryTile(tileZoom, wrappedX, ty, lowDetail = false)
+                    ?: OsmTileLoader.getMemoryTile(tileZoom, wrappedX, ty, lowDetail = true)
+                if (exactBmp != null && !exactBmp.isRecycled) {
+                    canvas.drawBitmap(exactBmp, null, dstRect, tilePaint)
+                    drewAny = true
+                } else {
+                    // Fallback to cached ancestor zoom tile cropped to the exact sub-quadrant
+                    if (drawAncestorTileFallback(canvas, tileZoom, wrappedX, ty, dstRect)) {
+                        drewAny = true
+                    }
+                }
+            }
+        }
+        return drewAny
+    }
+
+    private fun drawAncestorTileFallback(
+        canvas: Canvas,
+        z: Int,
+        x: Int,
+        y: Int,
+        targetRect: RectF
+    ): Boolean {
+        for (delta in 1..6) {
+            val az = z - delta
+            if (az < 0) break
+            val ax = x shr delta
+            val ay = y shr delta
+            val ancestorBmp = tileCache["$az/$ax/$ay"]
+                ?: OsmTileLoader.getMemoryTile(az, ax, ay, lowDetail = false)
+                ?: OsmTileLoader.getMemoryTile(az, ax, ay, lowDetail = true)
+                ?: continue
+            if (ancestorBmp.isRecycled) continue
+
+            val divisor = 1 shl delta
+            val subX = x and (divisor - 1)
+            val subY = y and (divisor - 1)
+            val cw = ancestorBmp.width.toFloat() / divisor
+            val ch = ancestorBmp.height.toFloat() / divisor
+            srcRect.set(
+                (subX * cw).roundToInt(),
+                (subY * ch).roundToInt(),
+                ((subX + 1) * cw).roundToInt().coerceAtMost(ancestorBmp.width),
+                ((subY + 1) * ch).roundToInt().coerceAtMost(ancestorBmp.height)
+            )
+            canvas.drawBitmap(ancestorBmp, srcRect, targetRect, tilePaint)
+            return true
+        }
+        return false
     }
 }

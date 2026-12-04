@@ -37,6 +37,7 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Warehouse
+import androidx.compose.material.icons.filled.Warning
 import com.example.routekeeper.ui.components.AddDeliveryDialog
 import com.example.routekeeper.ui.components.SetStartEndPointDialog
 import androidx.compose.material3.AlertDialog
@@ -258,6 +259,60 @@ fun PreRouteReviewScreen(
                             fontWeight = FontWeight.SemiBold,
                             color = colors.onAccentContainer
                         )
+                    }
+                }
+            }
+        }
+
+        draft?.manifestVerification?.takeIf { it.summaryLabel.isNotBlank() }?.let { verification ->
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pre_route_verification_banner"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (verification.isVerifiedMatch) colors.deliveredBg else colors.warningBg
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (verification.isVerifiedMatch) {
+                            colors.deliveredAccent.copy(alpha = 0.45f)
+                        } else {
+                            colors.warningAccent.copy(alpha = 0.55f)
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (verification.isVerifiedMatch) Icons.Default.CheckCircle else Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = if (verification.isVerifiedMatch) colors.deliveredAccent else colors.warningAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (verification.isVerifiedMatch) {
+                                    "Route Summary Check Passed"
+                                } else {
+                                    "Route Summary Drop Check"
+                                },
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (verification.isVerifiedMatch) colors.deliveredAccent else colors.warningText
+                            )
+                            Text(
+                                text = verification.summaryLabel,
+                                fontSize = 12.sp,
+                                color = colors.textPrimary
+                            )
+                        }
                     }
                 }
             }

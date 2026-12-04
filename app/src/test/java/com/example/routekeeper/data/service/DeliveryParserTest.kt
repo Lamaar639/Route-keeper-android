@@ -243,4 +243,19 @@ class DeliveryParserTest {
         assertEquals("09:00", stops[1].timeWindow?.startTime)
         assertEquals("10:00", stops[1].timeWindow?.endTime)
     }
+
+    @Test
+    fun `preserves building or business name line before street line in multi-line address`() {
+        val text = """
+            Stop #1
+            Customer Name: Hotel Reception
+            Address: The Grand Hotel
+            Station Rise, York, YO1 6GD
+            Time Slot: 09:00 - 10:00
+        """.trimIndent()
+
+        val stops = DeliveryParser.parseDeliveryList(text)
+        assertEquals(1, stops.size)
+        assertEquals("The Grand Hotel, Station Rise, York, YO1 6GD", stops[0].address)
+    }
 }
