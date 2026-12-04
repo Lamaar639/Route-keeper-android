@@ -94,24 +94,28 @@ fun CameraRouteCaptureDialog(
 ) {
     val context = LocalContext.current
     val photos by viewModel.capturedRoutePhotos.collectAsState()
+    val continuousMultiShot by viewModel.continuousMultiShotEnabled.collectAsState()
     val colors = RouteTheme.colors
 
-    var pendingCaptureUri by remember { mutableStateOf<Uri?>(null) }
     var cameraError by remember { mutableStateOf<String?>(null) }
+
+    lateinit var launchCameraCapture: () -> Unit
 
     val takePictureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val capturedUri = pendingCaptureUri
-        pendingCaptureUri = null
+        val capturedUri = viewModel.consumePendingCameraCaptureUri()
         if (success && capturedUri != null) {
             cameraError = null
             viewModel.addCapturedPhotoUri(capturedUri)
+            if (continuousMultiShot) {
+                launchCameraCapture()
+            }
         }
     }
 
     val galleryPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 15)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = 25)
     ) { uris ->
         if (uris.isNotEmpty()) {
             cameraError = null
@@ -119,17 +123,17 @@ fun CameraRouteCaptureDialog(
         }
     }
 
-    fun launchCameraCapture() {
+    launchCameraCapture = {
         try {
             cameraError = null
             val outUri = PhotoManifestExtractor.createCaptureOutputUri(context)
-            pendingCaptureUri = outUri
+            viewModel.setPendingCameraCaptureUri(outUri)
             takePictureLauncher.launch(outUri)
         } catch (_: ActivityNotFoundException) {
-            pendingCaptureUri = null
-            cameraError = "No camera app available on this device. Use Add Photos to select images instead."
+            viewModel.setPendingCameraCaptureUri(null)
+            cameraError = "No camera app available on this device. Use From Gallery to select multiple images instead."
         } catch (e: Exception) {
-            pendingCaptureUri = null
+            viewModel.setPendingCameraCaptureUri(null)
             cameraError = e.localizedMessage ?: "Unable to launch camera."
         }
     }
@@ -223,7 +227,7 @@ fun CameraRouteCaptureDialog(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         Text(
-                            text = "Take one or multiple portrait or landscape photos. Out-of-order pages and deliveries split across photos are merged and sorted back into paperwork order.",
+                            text = "Take multiple portrait or landscape photos of all pages/sections. All captured images are combined and separated cleanly into individual drops.",
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             color = colors.onHeroMuted
@@ -264,7 +268,11 @@ fun CameraRouteCaptureDialog(
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
-                                    text = if (photos.isEmpty()) "Take Photo" else "Add Photo (${photos.size})",
+                                    text = if (photos.isEmpty()) {
+                                        if (continuousMultiShot) "Take Photos" else "Take Photo"
+                                    } else {
+                                        "+ Add Photo (${photos.size})"
+                                    },
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 14.sp,
                                     maxLines = 1
@@ -297,6 +305,46 @@ fun CameraRouteCaptureDialog(
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 13.sp,
                                     maxLines = 1
+                                )
+                            }
+                        }
+
+                        // Continuous multi-shot toggle card
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = colors.canvasBg,
+                            border = BorderStroke(1.dp, colors.borderSubtle)
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Continuous Multi-Shot Camera",
+                                        fontSize = 12.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = if (continuousMultiShot) {
+                                            "Auto-reopens camera after each photo. Press Back/Cancel when done."
+                                        } else {
+                                            "Returns here after each photo so you can review before taking the next."
+                                        },
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        color = colors.textMuted
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                androidx.compose.material3.Switch(
+                                    checked = continuousMultiShot,
+                                    onCheckedChange = { viewModel.setContinuousMultiShotEnabled(it) },
+                                    modifier = Modifier.testTag("camera_continuous_multishot_switch")
                                 )
                             }
                         }

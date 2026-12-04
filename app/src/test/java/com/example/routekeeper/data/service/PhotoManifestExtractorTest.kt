@@ -187,4 +187,124 @@ class PhotoManifestExtractorTest {
         assertEquals("5", drop5.dropNumber)
         assertEquals("Mrs Mel Brown", drop5.name)
     }
+
+    @Test
+    fun `extractSinglePhotoFromWords separates tightly spaced lines and inline merged columns with OCR typos`() {
+        // Tight vertical spacing (~28px with 26px height) + OCR confusions: "Order lD;" and "Phone;" close to center
+        val words = buildList {
+            addAll(lineWords("1", startX = 120f, topY = 100f))
+            addAll(lineWords("Mrs Mel Brown (Order lD; 1041670695875)", startX = 240f, topY = 100f))
+            addAll(lineWords("Phone; +447849332714", startX = 1040f, topY = 100f))
+            addAll(lineWords("07:30", startX = 110f, topY = 128f))
+            addAll(lineWords("Millthorpe School, Nunthorpe Avenue, York, YO23 1WF", startX = 240f, topY = 128f))
+            addAll(lineWords("Arrival; 08:24", startX = 1040f, topY = 128f))
+            addAll(lineWords("08:30", startX = 110f, topY = 156f))
+            addAll(lineWords("Drop-off; Reception desk", startX = 240f, topY = 156f))
+
+            addAll(lineWords("2", startX = 120f, topY = 192f))
+            addAll(lineWords("Miss Clarey (0rder ID: 888012)", startX = 240f, topY = 192f))
+            addAll(lineWords("Phone: +447917541351", startX = 1040f, topY = 192f))
+            addAll(lineWords("09:00", startX = 110f, topY = 220f))
+            addAll(lineWords("121 Hempland Lane, York, YO31 1BB", startX = 240f, topY = 220f))
+            addAll(lineWords("Arrival: 09:14", startX = 1040f, topY = 220f))
+            addAll(lineWords("10:00", startX = 110f, topY = 248f))
+            addAll(lineWords("Drop-off; Leave in porch", startX = 240f, topY = 248f))
+        }
+
+        val extraction = PhotoManifestExtractor.extractSinglePhotoFromWords(
+            photoIndex = 0,
+            displayName = "tight_ocr.jpg",
+            imageWidth = 1920,
+            imageHeight = 1080,
+            words = words
+        )
+
+        assertEquals(2, extraction.stops.size)
+        val first = extraction.stops[0]
+        assertEquals("1", first.dropNumber)
+        assertEquals("Mrs Mel Brown", first.name)
+        assertEquals("1041670695875", first.orderId)
+        assertEquals("+447849332714", first.phone)
+        assertEquals("Millthorpe School, Nunthorpe Avenue, York, YO23 1WF", first.address)
+        assertEquals("07:30", first.timeWindow?.startTime)
+        assertEquals("08:30", first.timeWindow?.endTime)
+        assert(first.notes.contains("Reception desk", ignoreCase = true))
+
+        val second = extraction.stops[1]
+        assertEquals("2", second.dropNumber)
+        assertEquals("Miss Clarey", second.name)
+        assertEquals("888012", second.orderId)
+        assertEquals("+447917541351", second.phone)
+        assertEquals("121 Hempland Lane, York, YO31 1BB", second.address)
+    }
+
+    @Test
+    fun `extractSinglePhotoFromWords separates multi-column summary without Order IDs instead of merging onto one line`() {
+        val words = buildList {
+            addAll(lineWords("1", startX = 60f, topY = 100f))
+            addAll(lineWords("Mrs Mel Brown", startX = 210f, topY = 100f))
+            addAll(lineWords("Phone: +447849332714", startX = 1050f, topY = 100f))
+            addAll(lineWords("08:00", startX = 50f, topY = 132f))
+            addAll(lineWords("Millthorpe School, York, YO23 1WF", startX = 210f, topY = 132f))
+            addAll(lineWords("Arrival: 08:20", startX = 1050f, topY = 132f))
+            addAll(lineWords("09:00", startX = 50f, topY = 164f))
+            addAll(lineWords("Drop-off: Main office", startX = 210f, topY = 164f))
+
+            addAll(lineWords("2", startX = 60f, topY = 230f))
+            addAll(lineWords("Mr David Green", startX = 210f, topY = 230f))
+            addAll(lineWords("Phone: +447700900101", startX = 1050f, topY = 230f))
+            addAll(lineWords("09:30", startX = 50f, topY = 262f))
+            addAll(lineWords("22 Gillygate, York, YO31 7EQ", startX = 210f, topY = 262f))
+            addAll(lineWords("10:30", startX = 50f, topY = 294f))
+        }
+
+        val extraction = PhotoManifestExtractor.extractSinglePhotoFromWords(
+            photoIndex = 0,
+            displayName = "no_order_id_summary.jpg",
+            imageWidth = 1400,
+            imageHeight = 900,
+            words = words
+        )
+
+        val result = PhotoManifestExtractor.mergeAndOrderPhotoExtractions(listOf(extraction))
+        assertEquals(2, result.stops.size)
+        assertEquals("Mrs Mel Brown", result.stops[0].name)
+        assertEquals("Millthorpe School, York, YO23 1WF", result.stops[0].address)
+        assertEquals("+447849332714", result.stops[0].phone)
+        assertEquals("08:00", result.stops[0].timeWindow?.startTime)
+        assertEquals("09:00", result.stops[0].timeWindow?.endTime)
+        assertEquals("Mr David Green", result.stops[1].name)
+        assertEquals("22 Gillygate, York, YO31 7EQ", result.stops[1].address)
+        assertEquals("+447700900101", result.stops[1].phone)
+        assert(result.reconstructedText.contains("\n\n"))
+        assert(result.reconstructedText.contains("Customer Name: Mrs Mel Brown\n"))
+        assert(result.reconstructedText.contains("Customer Name: Mr David Green\n"))
+    }
+
+    @Test
+    fun `extractSinglePhotoFromWords handles cropped photo starting at left margin without drop column`() {
+        val words = buildList {
+            addAll(lineWords("Mrs Mel Brown (Order ID: 1041670695875)", startX = 20f, topY = 100f))
+            addAll(lineWords("Phone: +447849332714", startX = 950f, topY = 100f))
+            addAll(lineWords("Millthorpe School, York, YO23 1WF", startX = 20f, topY = 136f))
+
+            addAll(lineWords("Miss Clarey (Order ID: 888012)", startX = 20f, topY = 200f))
+            addAll(lineWords("Phone: +447917541351", startX = 950f, topY = 200f))
+            addAll(lineWords("121 Hempland Lane, York, YO31 1BB", startX = 20f, topY = 236f))
+        }
+
+        val extraction = PhotoManifestExtractor.extractSinglePhotoFromWords(
+            photoIndex = 0,
+            displayName = "cropped.jpg",
+            imageWidth = 1280,
+            imageHeight = 720,
+            words = words
+        )
+
+        assertEquals(2, extraction.stops.size)
+        assertEquals("Mrs Mel Brown", extraction.stops[0].name)
+        assertEquals("Millthorpe School, York, YO23 1WF", extraction.stops[0].address)
+        assertEquals("Miss Clarey", extraction.stops[1].name)
+        assertEquals("121 Hempland Lane, York, YO31 1BB", extraction.stops[1].address)
+    }
 }

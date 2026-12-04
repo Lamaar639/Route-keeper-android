@@ -77,8 +77,10 @@ object DeliveryParser {
             .replace(Regex("""\b(?:time\s*slot|delivery\s*window|slot|window|eta|between|deliver\s+between)\s*[:#-]?\s*[^,;|\n]+""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\b\d{1,2}[:.]\d{2}\s*(?:am|pm)?\s*(?:[-–—~]|to|and)\s*\d{1,2}[:.]\d{2}\s*(?:am|pm)?""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\b(?:morning|afternoon|evening)\s*(?:slot|window)?\b""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s+(?:drop-off|arrival:|departure:|delivery time:|driver notes:|delivery notes:|instructions:).*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\s+(?:phone|tel|telephone|mobile|contact|drop-off|arrival|departure|delivery\s+time|driver\s+notes|delivery\s+notes|instructions)\s*:.*""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\(\s*Order\s*ID\s*:[^)]*\)""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\(\s*\)"""), "")
+            .replace(Regex("""\s*,\s*,+\s*"""), ", ")
             .replace(Regex("""\s+"""), " ")
             .trim(' ', ',', ';', ':', '-', '(', ')')
     }

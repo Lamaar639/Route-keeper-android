@@ -1065,16 +1065,40 @@ internal fun buildLeafletHtmlTemplate(
             if (trafficGroup) trafficGroup.clearLayers();
 
             if (trafficSegs && trafficSegs.length > 0) {
+                var runPoints = [];
+                var runColor = null;
+                function flushTrafficRun() {
+                    if (runPoints.length >= 2 && runColor) {
+                        trafficGroup.addLayer(L.polyline(runPoints, {
+                            color: runColor,
+                            weight: 5,
+                            opacity: 1.0,
+                            lineCap: 'round',
+                            lineJoin: 'round',
+                            smoothFactor: 1.0
+                        }));
+                    }
+                }
                 trafficSegs.forEach(function(seg) {
                     var p1 = L.latLng(seg.sLat, seg.sLon);
                     var p2 = L.latLng(seg.eLat, seg.eLon);
                     allLatLngs.push(p1);
                     allLatLngs.push(p2);
-                    var casing = L.polyline([p1, p2], { color: '#FFFFFF', weight: 7, opacity: 0.85 });
-                    var road = L.polyline([p1, p2], { color: seg.color || '#16A34A', weight: 4.5, opacity: 0.95 });
-                    trafficGroup.addLayer(casing);
-                    trafficGroup.addLayer(road);
+                    var segColor = seg.color || '#16A34A';
+                    var isContiguous = false;
+                    if (runPoints.length > 0) {
+                        var lastPt = runPoints[runPoints.length - 1];
+                        isContiguous = Math.abs(lastPt.lat - p1.lat) <= 1e-6 && Math.abs(lastPt.lng - p1.lng) <= 1e-6;
+                    }
+                    if (runColor === segColor && isContiguous) {
+                        runPoints.push(p2);
+                    } else {
+                        flushTrafficRun();
+                        runColor = segColor;
+                        runPoints = [p1, p2];
+                    }
                 });
+                flushTrafficRun();
             } else if (plannedPath && plannedPath.length >= 2) {
                 var polyPoints = [];
                 plannedPath.forEach(function(p) {
@@ -1085,14 +1109,30 @@ internal fun buildLeafletHtmlTemplate(
                 plannedPolyline = L.polyline(polyPoints, {
                     color: '#2563EB',
                     weight: 4.5,
-                    opacity: 0.84,
-                    dashArray: '8, 8'
+                    opacity: 0.92,
+                    lineCap: 'round',
+                    lineJoin: 'round',
+                    smoothFactor: 1.0
                 }).addTo(map);
             }
 
             // 3. Render Actual Driven GPS Track (colored by speed)
             if (trackGroup) trackGroup.clearLayers();
             if (track && track.length >= 2) {
+                var trackPoints = [];
+                var trackColor = null;
+                function flushTrackRun() {
+                    if (trackPoints.length >= 2 && trackColor) {
+                        trackGroup.addLayer(L.polyline(trackPoints, {
+                            color: trackColor,
+                            weight: 5,
+                            opacity: 1.0,
+                            lineCap: 'round',
+                            lineJoin: 'round',
+                            smoothFactor: 1.0
+                        }));
+                    }
+                }
                 for (var i = 0; i < track.length - 1; i++) {
                     var a = track[i];
                     var b = track[i+1];
@@ -1104,14 +1144,18 @@ internal fun buildLeafletHtmlTemplate(
                     } else if (segSpeed >= segLimit * 0.85) {
                         segColor = '#F59E0B';
                     }
-                    var segLine = L.polyline([[a.lat, a.lon], [b.lat, b.lon]], {
-                        color: segColor,
-                        weight: 5,
-                        opacity: 0.95
-                    });
-                    trackGroup.addLayer(segLine);
+                    if (trackColor === segColor && trackPoints.length > 0) {
+                        trackPoints.push([b.lat, b.lon]);
+                    } else {
+                        flushTrackRun();
+                        trackColor = segColor;
+                        trackPoints = [[a.lat, a.lon], [b.lat, b.lon]];
+                    }
                     allLatLngs.push(L.latLng(a.lat, a.lon));
                 }
+                flushTrackRun();
+                var lastTrackPt = track[track.length - 1];
+                allLatLngs.push(L.latLng(lastTrackPt.lat, lastTrackPt.lon));
             }
 
             // 4. Render Delivery Stop Markers

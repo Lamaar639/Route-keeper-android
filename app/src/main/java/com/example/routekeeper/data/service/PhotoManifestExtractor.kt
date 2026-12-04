@@ -328,16 +328,12 @@ object PhotoManifestExtractor {
         fallbackRawText: String = "",
         words: List<OcrWordBox>
     ): SinglePhotoExtraction {
-        val normalizedRaw = normalizeOcrText(
-            if (words.isNotEmpty()) buildRowSortedFallbackText(words, imageWidth.toFloat(), imageHeight.toFloat())
-            else fallbackRawText
-        )
-
-        val spans = convertOcrWordsToPdfSpans(
+        val rawSpans = convertOcrWordsToPdfSpans(
             words = words,
             imageWidth = imageWidth.coerceAtLeast(1).toFloat(),
             imageHeight = imageHeight.coerceAtLeast(1).toFloat()
         )
+        val spans = normalizeAndSplitSpans(rawSpans)
 
         val (leftColMaxX, rightColMinX) = detectAdaptiveColumnBounds(spans, TARGET_PDF_WIDTH)
 
@@ -348,13 +344,21 @@ object PhotoManifestExtractor {
             includeHeader = false,
             leftColMaxX = leftColMaxX,
             rightColMinX = rightColMinX,
-            anchorVerticalPadding = 8f,
+            anchorVerticalPadding = 6f,
             useSequentialStopFallback = false
         )
 
         val leadingOrphan = extractLeadingOrphanText(spans, leftColMaxX, rightColMinX)
 
-        val candidateText = exactTableText?.takeIf { it.isNotBlank() } ?: normalizedRaw
+        val normalizedFallback = normalizeOcrText(
+            if (spans.isNotEmpty()) {
+                reconstructStructuredFallbackText(spans, leftColMaxX, rightColMinX)
+            } else {
+                splitMergedRawTextLines(fallbackRawText)
+            }
+        )
+
+        val candidateText = exactTableText?.takeIf { it.isNotBlank() } ?: normalizedFallback
         val parsedStops = if (candidateText.isNotBlank()) {
             DeliveryParser.parseDeliveryList(candidateText)
                 .map { it.copy(delivered = false, deliveredAt = null) }
@@ -396,7 +400,7 @@ object PhotoManifestExtractor {
             }
         }
 
-        val combinedMetaText = listOfNotNull(exactTableText, normalizedRaw, fallbackRawText)
+        val combinedMetaText = listOfNotNull(exactTableText, normalizedFallback, fallbackRawText)
             .joinToString("\n")
         val pageHint = PAGE_HINT_REGEX.find(combinedMetaText)?.groupValues?.getOrNull(1)?.toIntOrNull()
         val departure = DeliveryParser.extractDepartureTime(combinedMetaText)
@@ -408,8 +412,8 @@ object PhotoManifestExtractor {
             height = imageHeight,
             orientationLabel = orientationLabel,
             pageNumberHint = pageHint,
-            rawText = normalizedRaw,
-            reconstructedText = exactTableText,
+            rawText = normalizedFallback,
+            reconstructedText = exactTableText ?: normalizedFallback.takeIf { it.isNotBlank() },
             leadingOrphanText = leadingOrphan,
             stops = parsedStops,
             explicitDropNumbers = explicitDropsByStopId,
@@ -424,10 +428,10 @@ object PhotoManifestExtractor {
     ): List<PdfTextSpan> {
         if (words.isEmpty()) return emptyList()
 
-        // 1. Optional gentle de-skew around image center using median line angle (between 0.8° and 25°)
+        // 1. Optional gentle de-skew around image center using median line angle (between 0.35° and 25°)
         val validAngles = words.map { it.angleDeg }.filter { abs(it) <= 25f }.sorted()
         val medianAngle = if (validAngles.isNotEmpty()) validAngles[validAngles.size / 2] else 0f
-        val applyDeskew = abs(medianAngle) >= 0.8f
+        val applyDeskew = abs(medianAngle) >= 0.35f
         val rad = Math.toRadians(medianAngle.toDouble())
         val cosA = cos(rad).toFloat()
         val sinA = sin(rad).toFloat()
@@ -464,6 +468,14 @@ object PhotoManifestExtractor {
         val medianHeight = heights[heights.size / 2].coerceAtLeast(6f)
         val yScale = (10.5f / medianHeight).coerceIn(0.05f, 3.0f)
 
+        // Adaptive column gap threshold so columns stay split even on wide photos of PC monitors
+        val charWidths = rotatedWords
+            .filter { it.text.length >= 2 }
+            .map { ((it.right - it.left).coerceAtLeast(2f) * xScale) / it.text.length.toFloat() }
+            .sorted()
+        val medianCharW = if (charWidths.isNotEmpty()) charWidths[charWidths.size / 2].coerceIn(3.0f, 8.0f) else 5.0f
+        val columnGapThreshold = maxOf(8.5f, medianCharW * 2.1f).coerceAtMost(12.5f)
+
         val glyphs = rotatedWords.map { w ->
             val normX = 36f + (w.left - minTextLeft) * xScale
             val normW = ((w.right - w.left).coerceAtLeast(2f)) * xScale
@@ -478,9 +490,111 @@ object PhotoManifestExtractor {
 
         return PdfManifestExtractor.buildHorizontalSpans(
             glyphs = glyphs,
-            yTolerance = 4.2f,
-            columnGapThreshold = 13f
+            yTolerance = 2.5f,
+            columnGapThreshold = columnGapThreshold
         )
+    }
+
+    /**
+     * Repairs common OCR keyword confusions (e.g. "Order lD;", "Drop off;") and splits any columns
+     * or fields that landed inside the same horizontal span so nothing merges onto one line.
+     */
+    private fun normalizeAndSplitSpans(spans: List<PdfTextSpan>): List<PdfTextSpan> {
+        if (spans.isEmpty()) return emptyList()
+        val result = mutableListOf<PdfTextSpan>()
+
+        for (span in spans) {
+            val repaired = repairStructuredOcrKeywords(span.text)
+            if (repaired.isBlank()) continue
+
+            // If a left/center span starts with a standalone drop # glued onto Customer (Order ID: ...), separate it cleanly
+            val leadingDropOrderMatch = Regex("""^(\d{1,3})\s+(.+\(\s*Order\s*ID\s*:.*)$""", RegexOption.IGNORE_CASE)
+                .find(repaired)
+            if (leadingDropOrderMatch != null && span.x < TARGET_PDF_WIDTH * 0.25f) {
+                val dropNum = leadingDropOrderMatch.groupValues[1]
+                val customerPart = leadingDropOrderMatch.groupValues[2].trim()
+                result.add(PdfTextSpan(x = 38f, y = span.y, text = dropNum))
+                splitInlineSpanFields(
+                    x = maxOf(span.x + 26f, TARGET_PDF_WIDTH * 0.145f),
+                    y = span.y,
+                    text = customerPart,
+                    out = result
+                )
+            } else {
+                splitInlineSpanFields(x = span.x, y = span.y, text = repaired, out = result)
+            }
+        }
+        return result
+    }
+
+    private fun splitInlineSpanFields(
+        x: Float,
+        y: Float,
+        text: String,
+        out: MutableList<PdfTextSpan>
+    ) {
+        // Split inline right-column markers ("Phone:", "Arrival:", "Departure:", "Delivery time:") to right column
+        val rightSplitParts = text.split(
+            Regex("""\s+(?=(?:Phone|Tel|Mobile|Contact|Arrival|Departure|Delivery\s+time)\s*:)""", RegexOption.IGNORE_CASE)
+        )
+        var subLineOffset = 0f
+        for ((partIdx, rawPart) in rightSplitParts.withIndex()) {
+            val part = rawPart.trim()
+            if (part.isBlank()) continue
+            val isRightMarker = partIdx > 0 && RIGHT_COL_MARKER_REGEX.containsMatchIn(part)
+            if (isRightMarker) {
+                out.add(PdfTextSpan(x = maxOf(x, TARGET_PDF_WIDTH * 0.68f), y = y, text = part))
+                continue
+            }
+
+            // Split inline center-column structured field boundaries so address, slot, name, notes never share 1 line
+            val lineParts = part.split(
+                Regex("""\s+(?=(?:Customer\s*Name|Order\s*ID|Address|Delivery\s*Address|Time\s*Slot|Drop-off|Instructions|Delivery\s*notes|Driver\s*notes|Notes)\s*:)""", RegexOption.IGNORE_CASE)
+            )
+            for (lp in lineParts) {
+                val trimmed = lp.trim()
+                if (trimmed.isNotBlank()) {
+                    out.add(PdfTextSpan(x = x, y = y + subLineOffset, text = trimmed))
+                    subLineOffset += 4.5f
+                }
+            }
+        }
+    }
+
+    private fun repairStructuredOcrKeywords(raw: String): String {
+        var s = raw
+            .replace("\u00A0", " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        // Normalize bracketed OCR confusions of (Order ID: 12345)
+        s = s.replace(
+            Regex("""[(\[{]\s*(?:[O0]rder|[O0]rc[lI]er)\s*(?:[I1l|]D|ld|Id)?\s*[:;.]\s*([^)\]}]+)[)\]}]""", RegexOption.IGNORE_CASE)
+        ) { m ->
+            "(Order ID: ${m.groupValues[1].trim()})"
+        }
+        // Normalize unbracketed "Name Order ID: 12345" (only when text precedes Order ID on same span)
+        if (!s.contains("(") && Regex("""^.+?\s+(?:[O0]rder)\s*(?:[I1l|]D|Id)\s*[:;]\s*([A-Za-z0-9#-]+)""", RegexOption.IGNORE_CASE).containsMatchIn(s)) {
+            s = s.replace(
+                Regex("""^(.+?)\s+(?:[O0]rder)\s*(?:[I1l|]D|Id)\s*[:;]\s*([A-Za-z0-9#-]+)(.*)$""", RegexOption.IGNORE_CASE)
+            ) { m ->
+                val prefix = m.groupValues[1].trim()
+                val orderVal = m.groupValues[2].trim()
+                val suffix = m.groupValues[3].trim()
+                if (prefix.isNotBlank() && !prefix.endsWith(":")) {
+                    "$prefix (Order ID: $orderVal)${if (suffix.isNotEmpty()) " $suffix" else ""}"
+                } else {
+                    "Order ID: $orderVal${if (suffix.isNotEmpty()) " $suffix" else ""}"
+                }
+            }
+        }
+        // Normalize common label punctuation OCR slips (":" -> ";" or ".")
+        s = s.replace(Regex("""\bDrop[\s-]*[o0]ff\s*[:;.]""", RegexOption.IGNORE_CASE), "Drop-off:")
+            .replace(Regex("""\b(Phone|Tel|Mobile|Contact|Arrival|Departure|Instructions|Notes|Address|Customer\s+Name|Time\s+Slot)\s*[;.]\s*""", RegexOption.IGNORE_CASE)) { m ->
+                "${m.groupValues[1]}: "
+            }
+            .replace(Regex("""\bDe[l1i]ivery\s+time\s*[:;.]""", RegexOption.IGNORE_CASE), "Delivery time:")
+            .replace(Regex("""\bDelivery\s+notes\s*[:;.]""", RegexOption.IGNORE_CASE), "Delivery notes:")
+        return s.trim()
     }
 
     internal fun detectAdaptiveColumnBounds(
@@ -491,9 +605,21 @@ object PhotoManifestExtractor {
         val minAnchorX = orderAnchors.minOfOrNull { it.x }
 
         val leftColMaxX = if (minAnchorX != null) {
-            (minAnchorX - 6f).coerceIn(pageWidth * 0.08f, pageWidth * 0.28f)
+            (minAnchorX - 6f).coerceIn(0f, pageWidth * 0.28f)
         } else {
-            pageWidth * 0.136f
+            // Even without Order IDs, look for left-margin drop numbers / clock tokens vs wider body text
+            val leftDropOrClockMax = spans
+                .filter {
+                    it.x < pageWidth * 0.24f &&
+                        (it.text.trim().matches(Regex("""^(?:Stop\s*#|Drop\s*#)?\d{1,3}$""", RegexOption.IGNORE_CASE)) ||
+                            it.text.trim().matches(Regex("""^\d{1,2}:\d{2}(?:\s*[-–]\s*\d{1,2}:\d{2})?$""")))
+                }
+                .maxOfOrNull { it.x }
+            if (leftDropOrClockMax != null) {
+                (leftDropOrClockMax + 14f).coerceIn(0f, pageWidth * 0.26f)
+            } else {
+                0f
+            }
         }
 
         val rightMarkers = spans.filter {
@@ -518,10 +644,10 @@ object PhotoManifestExtractor {
             .filter { it.x >= leftColMaxX && it.x < rightColMinX && ORDER_ID_REGEX.containsMatchIn(it.text) }
             .minByOrNull { it.y } ?: return null
 
-        val aboveSpans = spans.filter { it.y < firstAnchor.y - 8f }
+        val aboveSpans = spans.filter { it.y < firstAnchor.y - 6f }
         if (aboveSpans.isEmpty()) return null
 
-        val lines = PdfManifestExtractor.groupSpansIntoLines(aboveSpans, yTolerance = 4.2f)
+        val lines = PdfManifestExtractor.groupSpansIntoLines(aboveSpans, yTolerance = 2.5f)
             .map { line -> line.joinToString(" ") { it.text }.trim() }
             .filter { line -> line.isNotBlank() && !HEADER_NOISE_REGEX.matches(line) }
 
@@ -536,15 +662,150 @@ object PhotoManifestExtractor {
         return joined.takeIf { hasDeliverySignal }
     }
 
-    private fun buildRowSortedFallbackText(
-        words: List<OcrWordBox>,
-        imageWidth: Float,
-        imageHeight: Float
+    /**
+     * Reconstructs cleanly separated per-stop multi-line manifest blocks (mirroring PDF/text output)
+     * when OCR did not match anchored "(Order ID: ...)" table rows. Never merges left/center/right
+     * table columns or multiple fields onto a single line.
+     */
+    private fun reconstructStructuredFallbackText(
+        spans: List<PdfTextSpan>,
+        leftColMaxX: Float,
+        rightColMinX: Float
     ): String {
-        val spans = convertOcrWordsToPdfSpans(words, imageWidth, imageHeight)
-        val lines = PdfManifestExtractor.groupSpansIntoLines(spans, yTolerance = 4.2f)
-        return lines.joinToString("\n") { lineSpans ->
-            lineSpans.joinToString(" ") { it.text }
+        val visualRows = PdfManifestExtractor.groupSpansIntoLines(spans, yTolerance = 2.5f)
+        if (visualRows.isEmpty()) return ""
+
+        val rowYs = visualRows.map { row -> row.minOf { it.y } }
+        val rowSteps = rowYs.zipWithNext { a, b -> (b - a).coerceAtLeast(0f) }
+            .filter { it > 3.0f && it < 45f }
+            .sorted()
+        val medianRowStep = if (rowSteps.isNotEmpty()) rowSteps[rowSteps.size / 2] else 11.5f
+        val paragraphGapThreshold = maxOf(medianRowStep * 1.48f, 15.5f)
+
+        val blocks = mutableListOf<MutableList<String>>()
+        var currentBlock = mutableListOf<String>()
+        var currentHasBody = false
+        var currentHasPostcode = false
+        var prevRowY: Float? = null
+
+        fun flushCurrentBlock() {
+            if (currentBlock.isNotEmpty()) {
+                blocks.add(currentBlock)
+                currentBlock = mutableListOf()
+            }
+            currentHasBody = false
+            currentHasPostcode = false
+        }
+
+        val hasLeftMarginColumn = leftColMaxX > 0f &&
+            spans.any { span ->
+                span.x < leftColMaxX &&
+                    (span.text.trim().matches(Regex("""^(?:Stop\s*#|Drop\s*#)?\d{1,3}$""", RegexOption.IGNORE_CASE)) ||
+                        span.text.trim().matches(Regex("""^\d{1,2}:\d{2}(?:\s*[-–]\s*\d{1,2}:\d{2})?$""")))
+            } &&
+            spans.none { span ->
+                span.x < leftColMaxX && span.text.trim().length > 14 && span.text.any { it.isLetter() }
+            }
+        val hasRightTelemetryColumn = spans.any { span ->
+            span.x >= rightColMinX && RIGHT_COL_MARKER_REGEX.containsMatchIn(span.text)
+        }
+
+        for ((rowIdx, rowSpans) in visualRows.withIndex()) {
+            val rowY = rowYs[rowIdx]
+            val yGap = prevRowY?.let { rowY - it } ?: 0f
+            prevRowY = rowY
+
+            val leftSpans = if (hasLeftMarginColumn) rowSpans.filter { it.x < leftColMaxX } else emptyList()
+            val rightSpans = if (hasRightTelemetryColumn) rowSpans.filter { it.x >= rightColMinX } else emptyList()
+            val centerSpans = rowSpans.filter { span ->
+                (!hasLeftMarginColumn || span.x >= leftColMaxX) &&
+                    (!hasRightTelemetryColumn || span.x < rightColMinX)
+            }
+
+            val leftText = leftSpans.joinToString(" ") { it.text }.trim()
+            val centerText = centerSpans.joinToString(" ") { it.text }.trim()
+            val rightText = rightSpans.joinToString(" ") { it.text }.trim()
+
+            // Header / route-level metadata before the first stop stays in its own header block
+            val combinedRow = listOf(leftText, centerText, rightText).filter { it.isNotBlank() }.joinToString(" ")
+            if (HEADER_NOISE_REGEX.matches(combinedRow)) {
+                if (DeliveryParser.extractDepartureTime(combinedRow) != null) {
+                    if (currentHasBody) flushCurrentBlock()
+                    currentBlock.add(combinedRow)
+                    flushCurrentBlock()
+                }
+                continue
+            }
+
+            val leftDropMatch = Regex("""^(?:Stop\s*#|Drop\s*#)?(\d{1,3})$""", RegexOption.IGNORE_CASE).find(leftText)
+            val centerStartStop = Regex("""^(?:Stop\s*#?\s*\d+\b|Drop\s*#?\s*\d+\b|Customer\s*Name\s*:|\d{1,3}[.)]\s+\D)""", RegexOption.IGNORE_CASE)
+                .containsMatchIn(centerText)
+            val isNewStopByGap = currentHasBody && yGap > paragraphGapThreshold
+            val isNewStopByDropNum = currentHasBody && leftDropMatch != null
+            val isNewStopByHeader = currentHasBody && (centerStartStop || ORDER_ID_REGEX.containsMatchIn(centerText))
+            val isNewStopAfterCompletedAddress = currentHasPostcode &&
+                centerText.isNotBlank() &&
+                !centerText.contains(":") &&
+                !UK_POSTCODE_REGEX.containsMatchIn(centerText) &&
+                !Regex("""\b(?:street|st|road|rd|avenue|ave|lane|ln|drive|dr|close|cl|way|court|ct|crescent|cres)\b""", RegexOption.IGNORE_CASE).containsMatchIn(centerText) &&
+                leftDropMatch == null &&
+                !Regex("""^\d{1,2}:\d{2}$""").matches(leftText)
+
+            if (isNewStopByGap || isNewStopByDropNum || isNewStopByHeader || isNewStopAfterCompletedAddress) {
+                flushCurrentBlock()
+            }
+
+            if (leftDropMatch != null) {
+                currentBlock.add("Stop #${leftDropMatch.groupValues[1]}")
+            } else if (leftText.isNotBlank()) {
+                currentBlock.add(leftText)
+            }
+
+            if (centerText.isNotBlank()) {
+                for (subLine in splitMergedRawTextLines(centerText).lines()) {
+                    val trimmed = subLine.trim()
+                    if (trimmed.isBlank()) continue
+                    if (Regex("""^(?:Arrival|Departure|Delivery\s+time)\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(trimmed)) {
+                        continue
+                    }
+                    currentBlock.add(trimmed)
+                    currentHasBody = true
+                    if (UK_POSTCODE_REGEX.containsMatchIn(trimmed)) {
+                        currentHasPostcode = true
+                    }
+                }
+            }
+
+            if (rightText.isNotBlank()) {
+                for (subLine in splitMergedRawTextLines(rightText).lines()) {
+                    val trimmed = subLine.trim()
+                    if (trimmed.isBlank()) continue
+                    if (PHONE_HINT_REGEX.containsMatchIn(trimmed)) {
+                        val cleanedPhone = PHONE_HINT_REGEX.find(trimmed)?.groupValues?.getOrNull(1)
+                            ?.let { DeliveryParser.cleanPhone(it) }
+                        if (!cleanedPhone.isNullOrBlank()) {
+                            currentBlock.add("Phone: $cleanedPhone")
+                        }
+                    } else if (!Regex("""^(?:Arrival|Departure|Delivery\s+time|BREAK)\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(trimmed) &&
+                        !Regex("""^\d+(?:\.\d+)?\s*kg$""", RegexOption.IGNORE_CASE).matches(trimmed)
+                    ) {
+                        currentBlock.add(trimmed)
+                    }
+                }
+            }
+        }
+        flushCurrentBlock()
+
+        return blocks.joinToString("\n\n") { lines -> lines.joinToString("\n") }
+    }
+
+    private fun splitMergedRawTextLines(raw: String): String {
+        val repaired = repairStructuredOcrKeywords(raw.replace("\r\n", "\n").replace("\r", "\n"))
+        return repaired.lines().joinToString("\n") { line ->
+            line.replace(
+                Regex("""\s+(?=(?:Customer\s*Name|Order\s*ID|Address|Delivery\s*Address|Time\s*Slot|Phone|Tel|Mobile|Contact|Drop-off|Instructions|Delivery\s*notes|Driver\s*notes|Notes|Arrival|Departure|Delivery\s+time)\s*:)""", RegexOption.IGNORE_CASE),
+                "\n"
+            )
         }
     }
 

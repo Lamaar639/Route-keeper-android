@@ -1348,75 +1348,12 @@ internal fun InteractiveMapViewport(
                 } else null
             }
 
-            val casingWidth = 8.dp.toPx()
             val roadLineWidth = 5.dp.toPx()
-            val arrowSpacingPx = 68.dp.toPx()
-            val arrowSizePx = 5.dp.toPx()
-
-            fun drawDirectionChevron(start: Offset, end: Offset) {
-                val dx = end.x - start.x
-                val dy = end.y - start.y
-                val len = hypot(dx, dy)
-                if (len < 12f) return
-                val mid = Offset((start.x + end.x) / 2f, (start.y + end.y) / 2f)
-                if (mid.x < -20f || mid.x > w + 20f || mid.y < -20f || mid.y > h + 20f) return
-
-                val angle = atan2(dy.toDouble(), dx.toDouble())
-                val tip = Offset(
-                    (mid.x + cos(angle) * arrowSizePx).toFloat(),
-                    (mid.y + sin(angle) * arrowSizePx).toFloat()
-                )
-                val leftWing = Offset(
-                    (mid.x + cos(angle + 2.45) * arrowSizePx).toFloat(),
-                    (mid.y + sin(angle + 2.45) * arrowSizePx).toFloat()
-                )
-                val rightWing = Offset(
-                    (mid.x + cos(angle - 2.45) * arrowSizePx).toFloat(),
-                    (mid.y + sin(angle - 2.45) * arrowSizePx).toFloat()
-                )
-                val chevron = Path().apply {
-                    moveTo(leftWing.x, leftWing.y)
-                    lineTo(tip.x, tip.y)
-                    lineTo(rightWing.x, rightWing.y)
-                }
-                drawPath(
-                    path = chevron,
-                    color = Color.White.copy(alpha = 0.95f),
-                    style = Stroke(width = 1.9.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
-            }
 
             if (trafficSegments.isNotEmpty()) {
-                // First pass: crisp white road casing beneath all traffic segments (skipped in Low Detail mode)
-                if (!lowDetailMap) {
-                    val fullCasing = Path()
-                    trafficSegments.forEachIndexed { idx, seg ->
-                        val s = toScreen(seg.startLat, seg.startLon)
-                        val e = toScreen(seg.endLat, seg.endLon)
-                        if (idx == 0) {
-                            fullCasing.moveTo(s.x, s.y)
-                            fullCasing.lineTo(e.x, e.y)
-                        } else {
-                            val prevEnd = trafficSegments[idx - 1]
-                            if (kotlin.math.abs(prevEnd.endLat - seg.startLat) > 1e-6 ||
-                                kotlin.math.abs(prevEnd.endLon - seg.startLon) > 1e-6
-                            ) {
-                                fullCasing.moveTo(s.x, s.y)
-                            }
-                            fullCasing.lineTo(e.x, e.y)
-                        }
-                    }
-                    drawPath(
-                        path = fullCasing,
-                        color = Color.White.copy(alpha = 0.92f),
-                        style = Stroke(width = casingWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                }
-
-                // Second pass: group contiguous same-traffic segments into smooth paths
+                // Group contiguous same-traffic segments into smooth consistent solid paths with no border
                 var activeLevel = trafficSegments.first().trafficLevel
                 var activePath = Path()
-                var distSinceArrow = 0f
 
                 trafficSegments.forEachIndexed { idx, seg ->
                     val s = toScreen(seg.startLat, seg.startLon)
@@ -1448,19 +1385,6 @@ internal fun InteractiveMapViewport(
                     color = trafficLevelColor(activeLevel),
                     style = Stroke(width = if (lowDetailMap) 3.8.dp.toPx() else roadLineWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
                 )
-
-                // Third pass: navigation chevrons spaced evenly in screen coordinates
-                if (!lowDetailMap) {
-                    trafficSegments.forEach { seg ->
-                        val s = toScreen(seg.startLat, seg.startLon)
-                        val e = toScreen(seg.endLat, seg.endLon)
-                        distSinceArrow += hypot(e.x - s.x, e.y - s.y)
-                        if (distSinceArrow >= arrowSpacingPx) {
-                            drawDirectionChevron(s, e)
-                            distSinceArrow = 0f
-                        }
-                    }
-                }
             } else if (plannedPath.size >= 2) {
                 val roadPts = plannedPath.map { toScreen(it.latitude, it.longitude) }
                 val roadPath = Path().apply {
@@ -1468,33 +1392,15 @@ internal fun InteractiveMapViewport(
                         if (i == 0) moveTo(pt.x, pt.y) else lineTo(pt.x, pt.y)
                     }
                 }
-                if (!lowDetailMap) {
-                    drawPath(
-                        path = roadPath,
-                        color = Color.White.copy(alpha = 0.92f),
-                        style = Stroke(width = casingWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                }
                 drawPath(
                     path = roadPath,
-                    color = if (routingMode == RoutingMode.ROAD_NETWORK) colors.navAccent else colors.navAccent.copy(alpha = 0.78f),
+                    color = if (routingMode == RoutingMode.ROAD_NETWORK) colors.navAccent else colors.navAccent.copy(alpha = 0.85f),
                     style = Stroke(
                         width = if (lowDetailMap) 3.8.dp.toPx() else roadLineWidth,
                         cap = StrokeCap.Round,
-                        join = StrokeJoin.Round,
-                        pathEffect = if (routingMode == RoutingMode.ROAD_NETWORK) null else PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
+                        join = StrokeJoin.Round
                     )
                 )
-                if (!lowDetailMap) {
-                    var distSinceArrow = 0f
-                    for (i in 0 until roadPts.size - 1) {
-                        distSinceArrow += hypot(roadPts[i + 1].x - roadPts[i].x, roadPts[i + 1].y - roadPts[i].y)
-                        if (distSinceArrow >= arrowSpacingPx) {
-                            drawDirectionChevron(roadPts[i], roadPts[i + 1])
-                            distSinceArrow = 0f
-                        }
-                    }
-                }
             } else {
                 val fallbackPoints = buildList {
                     startStop?.let {
@@ -1513,17 +1419,11 @@ internal fun InteractiveMapViewport(
                     }
                     drawPath(
                         path = fallbackPath,
-                        color = Color.White.copy(alpha = 0.85f),
-                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
-                    drawPath(
-                        path = fallbackPath,
-                        color = colors.navAccent.copy(alpha = 0.75f),
+                        color = colors.navAccent.copy(alpha = 0.85f),
                         style = Stroke(
-                            width = 3.5.dp.toPx(),
+                            width = 3.8.dp.toPx(),
                             cap = StrokeCap.Round,
-                            join = StrokeJoin.Round,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f))
+                            join = StrokeJoin.Round
                         )
                     )
                 }

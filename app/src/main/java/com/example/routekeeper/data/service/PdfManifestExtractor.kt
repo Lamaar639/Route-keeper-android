@@ -249,11 +249,39 @@ object PdfManifestExtractor {
             }
 
             // 3. Center column: Customer Name (Order ID: ...) + Address + Notes
-            val centerLines = groupSpansIntoLines(
+            val rawCenterLines = groupSpansIntoLines(
                 bandSpans.filter { it.x >= leftColMaxX && it.x < rightColMinX }
             )
                 .map { line -> line.joinToString(" ") { it.text }.trim() }
                 .filter { it.isNotBlank() && !NOISE_LINE_REGEX.matches(it) }
+
+            val centerLines = mutableListOf<String>()
+            for (rawLine in rawCenterLines) {
+                val splitMarkers = rawLine
+                    .replace(
+                        Regex("""\s+(?=(?:Phone|Tel|Mobile|Contact|Arrival|Departure|Delivery\s+time|Drop-off|Instructions|Driver\s*notes|Delivery\s*notes|Notes)\s*:)""", RegexOption.IGNORE_CASE),
+                        "\n"
+                    )
+                    .lines()
+                    .map { it.trim() }
+                    .filter { it.isNotBlank() }
+
+                for (part in splitMarkers) {
+                    val phoneInline = PHONE_SPAN_REGEX.find(part)
+                    if (phoneInline != null && primaryPhone.isBlank() &&
+                        (part.startsWith("Phone", ignoreCase = true) ||
+                            part.startsWith("Tel", ignoreCase = true) ||
+                            part.startsWith("Mobile", ignoreCase = true) ||
+                            part.startsWith("Contact", ignoreCase = true))
+                    ) {
+                        primaryPhone = DeliveryParser.cleanPhone(phoneInline.groupValues[1])
+                    } else if (Regex("""^(?:Arrival|Departure|Delivery\s+time)\s*:""", RegexOption.IGNORE_CASE).containsMatchIn(part)) {
+                        // Skip per-stop telemetry accidentally landing in center column
+                    } else {
+                        centerLines.add(part)
+                    }
+                }
+            }
 
             val anchorLine = centerLines.firstOrNull { ORDER_ID_SPAN_REGEX.containsMatchIn(it) } ?: anchor.text
             val orderMatch = ORDER_ID_SPAN_REGEX.find(anchorLine)
@@ -282,7 +310,7 @@ object PdfManifestExtractor {
                 }
             }
 
-            val address = DeliveryParser.cleanAddress(addressParts.joinToString(" "))
+            val address = DeliveryParser.cleanAddress(addressParts.joinToString(", "))
             val blockLines = buildList {
                 val resolvedStopTag = dropNumber ?: if (useSequentialStopFallback) "${outputBlocks.size + 1}" else null
                 if (resolvedStopTag != null) add("Stop #$resolvedStopTag")

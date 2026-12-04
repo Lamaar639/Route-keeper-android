@@ -270,12 +270,50 @@ class RouteViewModel(
     private val _liveImportState = MutableStateFlow(LiveImportState())
     val liveImportState: StateFlow<LiveImportState> = _liveImportState.asStateFlow()
 
-    // Multi-Photo Camera Route Scanner Dialog State
-    private val _isCameraCaptureDialogOpen = MutableStateFlow(false)
+    // Multi-Photo Camera Route Scanner Dialog State (persisted against Activity recreation/rotation)
+    private val cameraCapturePrefs = application.getSharedPreferences("route_keeper_camera_capture", Context.MODE_PRIVATE)
+
+    private val _isCameraCaptureDialogOpen = MutableStateFlow(
+        cameraCapturePrefs.getBoolean("camera_dialog_open", false)
+    )
     val isCameraCaptureDialogOpen: StateFlow<Boolean> = _isCameraCaptureDialogOpen.asStateFlow()
 
-    private val _capturedRoutePhotos = MutableStateFlow<List<CapturedRoutePhoto>>(emptyList())
+    private val _continuousMultiShotEnabled = MutableStateFlow(
+        cameraCapturePrefs.getBoolean("continuous_multi_shot", true)
+    )
+    val continuousMultiShotEnabled: StateFlow<Boolean> = _continuousMultiShotEnabled.asStateFlow()
+
+    private val _capturedRoutePhotos = MutableStateFlow<List<CapturedRoutePhoto>>(
+        loadPersistedCapturedPhotos(application.applicationContext)
+    )
     val capturedRoutePhotos: StateFlow<List<CapturedRoutePhoto>> = _capturedRoutePhotos.asStateFlow()
+
+    private fun loadPersistedCapturedPhotos(ctx: Context): List<CapturedRoutePhoto> {
+        val raw = cameraCapturePrefs.getString("captured_photo_uris", null).orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.lines()
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .mapNotNull { uriStr ->
+                runCatching {
+                    val uri = Uri.parse(uriStr)
+                    val meta = PhotoManifestExtractor.inspectPhotoMetadata(ctx, uri)
+                    if (meta.width > 0 || meta.height > 0 || uri.scheme == "content") {
+                        CapturedRoutePhoto(
+                            uri = uri,
+                            displayName = meta.displayName,
+                            orientationLabel = meta.orientationLabel
+                        )
+                    } else null
+                }.getOrNull()
+            }
+    }
+
+    private fun persistCapturedPhotoUris(list: List<CapturedRoutePhoto>) {
+        cameraCapturePrefs.edit()
+            .putString("captured_photo_uris", list.joinToString("\n") { it.uri.toString() })
+            .apply()
+    }
 
     init {
         viewModelScope.launch {
@@ -780,10 +818,33 @@ class RouteViewModel(
 
     fun openCameraCaptureDialog() {
         _isCameraCaptureDialogOpen.value = true
+        cameraCapturePrefs.edit().putBoolean("camera_dialog_open", true).apply()
     }
 
     fun closeCameraCaptureDialog() {
         _isCameraCaptureDialogOpen.value = false
+        cameraCapturePrefs.edit().putBoolean("camera_dialog_open", false).apply()
+    }
+
+    fun setContinuousMultiShotEnabled(enabled: Boolean) {
+        _continuousMultiShotEnabled.value = enabled
+        cameraCapturePrefs.edit().putBoolean("continuous_multi_shot", enabled).apply()
+    }
+
+    fun setPendingCameraCaptureUri(uri: Uri?) {
+        cameraCapturePrefs.edit().apply {
+            if (uri != null) {
+                putString("pending_camera_uri", uri.toString())
+            } else {
+                remove("pending_camera_uri")
+            }
+        }.apply()
+    }
+
+    fun consumePendingCameraCaptureUri(): Uri? {
+        val raw = cameraCapturePrefs.getString("pending_camera_uri", null)
+        cameraCapturePrefs.edit().remove("pending_camera_uri").apply()
+        return raw?.takeIf { it.isNotBlank() }?.let { runCatching { Uri.parse(it) }.getOrNull() }
     }
 
     fun addCapturedPhotoUri(uri: Uri) {
@@ -792,36 +853,73 @@ class RouteViewModel(
 
     fun addCapturedPhotoUris(uris: List<Uri>) {
         if (uris.isEmpty()) return
-        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
-            val appCtx = getApplication<Application>()
-            val existingUris = _capturedRoutePhotos.value.map { it.uri.toString() }.toSet()
-            val added = uris
-                .filter { it.toString() !in existingUris }
-                .map { uri ->
-                    val meta = PhotoManifestExtractor.inspectPhotoMetadata(appCtx, uri)
+        val existingUris = _capturedRoutePhotos.value.map { it.uri.toString() }.toMutableSet()
+        val placeholders = mutableListOf<CapturedRoutePhoto>()
+        for (uri in uris) {
+            val key = uri.toString()
+            if (key !in existingUris) {
+                existingUris.add(key)
+                placeholders.add(
                     CapturedRoutePhoto(
                         uri = uri,
-                        displayName = meta.displayName,
-                        orientationLabel = meta.orientationLabel
+                        displayName = uri.lastPathSegment?.substringAfterLast('/') ?: "Route Photo",
+                        orientationLabel = "Inspecting..."
                     )
+                )
+            }
+        }
+        if (placeholders.isEmpty()) return
+
+        _capturedRoutePhotos.update { cur ->
+            val dedup = cur.map { it.uri.toString() }.toSet()
+            val updated = cur + placeholders.filter { it.uri.toString() !in dedup }
+            persistCapturedPhotoUris(updated)
+            updated
+        }
+
+        val addedUris = placeholders.map { it.uri }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val appCtx = getApplication<Application>()
+            val inspectedByUri = addedUris.associate { uri ->
+                uri.toString() to PhotoManifestExtractor.inspectPhotoMetadata(appCtx, uri)
+            }
+            _capturedRoutePhotos.update { cur ->
+                val updated = cur.map { photo ->
+                    val meta = inspectedByUri[photo.uri.toString()]
+                    if (meta != null) {
+                        photo.copy(
+                            displayName = meta.displayName,
+                            orientationLabel = meta.orientationLabel
+                        )
+                    } else {
+                        photo
+                    }
                 }
-            if (added.isNotEmpty()) {
-                _capturedRoutePhotos.update { cur -> cur + added }
+                persistCapturedPhotoUris(updated)
+                updated
             }
         }
     }
 
     fun removeCapturedPhoto(uri: Uri) {
-        _capturedRoutePhotos.update { cur -> cur.filterNot { it.uri == uri } }
+        _capturedRoutePhotos.update { cur ->
+            val updated = cur.filterNot { it.uri == uri }
+            persistCapturedPhotoUris(updated)
+            updated
+        }
     }
 
     fun clearCapturedPhotos() {
         _capturedRoutePhotos.value = emptyList()
+        cameraCapturePrefs.edit()
+            .remove("captured_photo_uris")
+            .remove("pending_camera_uri")
+            .apply()
     }
 
     fun importRoutePhotos(uris: List<Uri>) {
         if (uris.isEmpty() || _isImportingPdf.value) return
-        _isCameraCaptureDialogOpen.value = false
+        closeCameraCaptureDialog()
         liveImportJob?.cancel()
         draftGeocodeJob?.cancel()
         _isBackgroundGeocoding.value = false
@@ -961,7 +1059,6 @@ class RouteViewModel(
                     )
                 }
                 _pdfImportMessage.value = "Imported ${geocodedStops.size} stops from ${extraction.photoCount} photo(s)"
-                _capturedRoutePhotos.value = emptyList()
             } catch (ce: CancellationException) {
                 throw ce
             } catch (e: Exception) {
@@ -1013,6 +1110,7 @@ class RouteViewModel(
             extractedDeparture = state.extractedDeparture
         )
         _liveImportState.value = LiveImportState()
+        clearCapturedPhotos()
         startBackgroundGeocodingForActiveDraft()
         return true
     }

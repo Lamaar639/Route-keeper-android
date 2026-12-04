@@ -556,65 +556,125 @@ fun LiveImportScreen(
                         .padding(horizontal = 16.dp, vertical = 12.dp)
                 ) {
                     if (state.phase == LiveImportPhase.ERROR) {
-                        Button(
-                            onClick = {
-                                viewModel.cancelLiveImport()
-                                onCancel()
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .testTag("live_import_error_back_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.brandPrimary,
-                                contentColor = colors.onBrandPrimary
-                            )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text("Back to Import", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            if (state.isPhotoImport) {
+                                OutlinedButton(
+                                    onClick = { viewModel.openCameraCaptureDialog() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("live_import_add_more_photos_button"),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, colors.brandPrimary)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PhotoCamera,
+                                        contentDescription = null,
+                                        tint = colors.brandPrimary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Take / Select Photos",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = colors.brandPrimary
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    viewModel.cancelLiveImport()
+                                    onCancel()
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("live_import_error_back_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.brandPrimary,
+                                    contentColor = colors.onBrandPrimary
+                                )
+                            ) {
+                                Text("Back to Import", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                            }
                         }
                     } else {
                         val canContinue = state.stops.isNotEmpty() &&
                             state.phase != LiveImportPhase.READING_PDF &&
                             state.phase != LiveImportPhase.DECODING_STOPS
-                        Button(
-                            onClick = {
-                                if (viewModel.finalizeLiveImportToReview()) {
-                                    onContinueToReview()
-                                }
-                            },
-                            enabled = canContinue,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(52.dp)
-                                .testTag("live_import_continue_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (state.phase == LiveImportPhase.COMPLETED) colors.deliveredAccent else colors.brandPrimary,
-                                contentColor = if (state.phase == LiveImportPhase.COMPLETED) colors.onDelivered else colors.onBrandPrimary,
-                                disabledContainerColor = colors.cardSurfaceVariant,
-                                disabledContentColor = colors.textMuted
-                            )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Text(
-                                text = when {
-                                    state.phase == LiveImportPhase.COMPLETED ->
-                                        "Continue to Schedule (${state.stops.size} Stops)"
-                                    canContinue ->
-                                        "Continue · Locate in Background ($resolvedStops/${state.stops.size})"
-                                    else ->
-                                        "Decoding Route Sheet..."
+                            if (state.isPhotoImport && canContinue) {
+                                OutlinedButton(
+                                    onClick = { viewModel.openCameraCaptureDialog() },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(44.dp)
+                                        .testTag("live_import_add_more_photos_button"),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, colors.borderSubtle)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.PhotoCamera,
+                                        contentDescription = null,
+                                        tint = colors.brandPrimary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Add More Photos & Re-scan",
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp,
+                                        color = colors.brandPrimary
+                                    )
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    if (viewModel.finalizeLiveImportToReview()) {
+                                        onContinueToReview()
+                                    }
                                 },
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
-                            )
-                            if (canContinue) {
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Icon(
-                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
+                                enabled = canContinue,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(52.dp)
+                                    .testTag("live_import_continue_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (state.phase == LiveImportPhase.COMPLETED) colors.deliveredAccent else colors.brandPrimary,
+                                    contentColor = if (state.phase == LiveImportPhase.COMPLETED) colors.onDelivered else colors.onBrandPrimary,
+                                    disabledContainerColor = colors.cardSurfaceVariant,
+                                    disabledContentColor = colors.textMuted
                                 )
+                            ) {
+                                Text(
+                                    text = when {
+                                        state.phase == LiveImportPhase.COMPLETED ->
+                                            "Continue to Schedule (${state.stops.size} Stops)"
+                                        canContinue ->
+                                            "Continue · Locate in Background ($resolvedStops/${state.stops.size})"
+                                        else ->
+                                            "Decoding Route Sheet..."
+                                    },
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp
+                                )
+                                if (canContinue) {
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
