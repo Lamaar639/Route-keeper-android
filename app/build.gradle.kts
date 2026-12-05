@@ -13,8 +13,8 @@ android {
         applicationId = "com.aistudio.routekeeper.rkdv"
         minSdk = 26
         targetSdk = 36
-        versionCode = 8
-        versionName = "3.5"
+        versionCode = 9
+        versionName = "4"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         vectorDrawables {
