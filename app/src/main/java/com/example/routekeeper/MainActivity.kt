@@ -87,6 +87,7 @@ sealed class Screen(val route: String, val title: String, val icon: ImageVector?
 
 class MainActivity : ComponentActivity() {
     private val incomingShareIntent = MutableStateFlow<Intent?>(null)
+    private var flushSessionCallback: (() -> Unit)? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -95,7 +96,8 @@ class MainActivity : ComponentActivity() {
         setContent {
             RouteKeeperApp(
                 incomingShareIntentFlow = incomingShareIntent,
-                onConsumeShareIntent = { incomingShareIntent.value = null }
+                onConsumeShareIntent = { incomingShareIntent.value = null },
+                onRegisterFlushCallback = { callback -> flushSessionCallback = callback }
             )
         }
     }
@@ -105,6 +107,34 @@ class MainActivity : ComponentActivity() {
         setIntent(intent)
         incomingShareIntent.value = intent
     }
+
+    override fun onPause() {
+        flushSessionCallback?.invoke()
+        super.onPause()
+    }
+
+    override fun onStop() {
+        flushSessionCallback?.invoke()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        flushSessionCallback?.invoke()
+        super.onDestroy()
+    }
+}
+
+private fun screenFromRoute(route: String): Screen = when (route) {
+    Screen.Home.route -> Screen.Home
+    Screen.ActiveRoute.route -> Screen.ActiveRoute
+    Screen.Import.route -> Screen.Import
+    Screen.LiveImport.route -> Screen.LiveImport
+    Screen.History.route -> Screen.History
+    Screen.Settings.route -> Screen.Settings
+    Screen.PreRouteReview.route -> Screen.PreRouteReview
+    Screen.StopDetail.route -> Screen.StopDetail
+    Screen.DriverProgress.route -> Screen.DriverProgress
+    else -> Screen.Home
 }
 
 private fun extractSharedPdfUri(intent: Intent?): Uri? {
@@ -136,12 +166,56 @@ private fun extractSharedPdfUri(intent: Intent?): Uri? {
 fun RouteKeeperApp(
     viewModel: RouteViewModel = viewModel(),
     incomingShareIntentFlow: MutableStateFlow<Intent?>? = null,
-    onConsumeShareIntent: () -> Unit = {}
+    onConsumeShareIntent: () -> Unit = {},
+    onRegisterFlushCallback: ((() -> Unit) -> Unit) = {}
 ) {
-    var currentScreen by remember { mutableStateOf<Screen>(Screen.Home) }
-    var driverProgressReturnScreen by remember { mutableStateOf<Screen>(Screen.ActiveRoute) }
-    var preRouteReturnScreen by remember { mutableStateOf<Screen>(Screen.Import) }
-    var selectedStopDetail by remember { mutableStateOf<DeliveryStop?>(null) }
+    val restoredSession = remember { viewModel.sessionState.value }
+    val initialDraft = remember { viewModel.activeDraft.value }
+    val initialSaved = remember { viewModel.savedRoutes.value }
+    val initialLive = remember { viewModel.liveImportState.value }
+
+    val initialSelectedStop = remember {
+        restoredSession.selectedStopId?.let { id ->
+            initialDraft?.stops?.find { it.id == id }
+        }
+    }
+    val initialPreRouteReturn = remember {
+        screenFromRoute(restoredSession.preRouteReturnRoute)
+            .takeIf { it == Screen.ActiveRoute || it == Screen.Import || it == Screen.Home }
+            ?: Screen.Import
+    }
+    val initialDriverProgressReturn = remember {
+        screenFromRoute(restoredSession.driverProgressReturnRoute)
+            .takeIf { it == Screen.ActiveRoute || it == Screen.History || it == Screen.Home }
+            ?: Screen.ActiveRoute
+    }
+    val initialScreen = remember {
+        when (val parsed = screenFromRoute(restoredSession.currentRoute)) {
+            Screen.StopDetail -> when {
+                initialSelectedStop != null -> Screen.StopDetail
+                initialDraft != null -> Screen.ActiveRoute
+                else -> Screen.Home
+            }
+            Screen.DriverProgress -> {
+                val targetId = restoredSession.progressTargetRouteId
+                val validSaved = targetId != null && initialSaved.any { it.id == targetId }
+                val validActive = targetId == null && initialDraft != null
+                if (validSaved || validActive) Screen.DriverProgress else initialDriverProgressReturn
+            }
+            Screen.LiveImport -> {
+                if (initialLive.isActive && initialLive.stops.isNotEmpty()) Screen.LiveImport else Screen.Import
+            }
+            Screen.PreRouteReview -> {
+                if (initialDraft != null) Screen.PreRouteReview else initialPreRouteReturn
+            }
+            else -> parsed
+        }
+    }
+
+    var currentScreen by remember { mutableStateOf(initialScreen) }
+    var driverProgressReturnScreen by remember { mutableStateOf(initialDriverProgressReturn) }
+    var preRouteReturnScreen by remember { mutableStateOf(initialPreRouteReturn) }
+    var selectedStopDetail by remember { mutableStateOf(initialSelectedStop) }
     val isVideoExportDialogOpen by viewModel.isVideoExportDialogOpen.collectAsState()
     val isCameraCaptureDialogOpen by viewModel.isCameraCaptureDialogOpen.collectAsState()
     val preferences by viewModel.preferences.collectAsState()
@@ -152,6 +226,19 @@ fun RouteKeeperApp(
     val pdfImportError by viewModel.pdfImportError.collectAsState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(viewModel) {
+        onRegisterFlushCallback { viewModel.flushPersistenceNow() }
+    }
+
+    LaunchedEffect(currentScreen, driverProgressReturnScreen, preRouteReturnScreen, selectedStopDetail) {
+        viewModel.updateNavigationSession(
+            currentRoute = currentScreen.route,
+            driverProgressReturnRoute = driverProgressReturnScreen.route,
+            preRouteReturnRoute = preRouteReturnScreen.route,
+            selectedStopId = if (currentScreen == Screen.StopDetail) selectedStopDetail?.id else null
+        )
+    }
 
     // Handle direct PDF shares from Android Share Sheet (ACTION_SEND) or Open-With (ACTION_VIEW)
     LaunchedEffect(incomingIntent) {
@@ -310,6 +397,7 @@ fun RouteKeeperApp(
                         },
                         onNavigateToStopDetail = { stop ->
                             selectedStopDetail = stop
+                            viewModel.selectStop(stop)
                             currentScreen = Screen.StopDetail
                         },
                         onSaveRoute = {
@@ -345,7 +433,8 @@ fun RouteKeeperApp(
                         onNavigateToActiveRoute = { currentScreen = Screen.ActiveRoute }
                     )
                     Screen.StopDetail -> {
-                        val stop = selectedStopDetail
+                        val liveSelected by viewModel.selectedStop.collectAsState()
+                        val stop = liveSelected ?: selectedStopDetail
                         if (stop != null) {
                             StopDetailScreen(
                                 stop = stop,

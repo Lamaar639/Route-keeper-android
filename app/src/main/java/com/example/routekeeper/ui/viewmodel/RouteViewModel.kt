@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.routekeeper.data.model.AlternativeRouteOption
+import com.example.routekeeper.data.model.AppSessionState
 import com.example.routekeeper.data.model.Coordinate
 import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.model.DeliveryTimeWindow
@@ -19,16 +20,14 @@ import com.example.routekeeper.data.model.RouteDraft
 import com.example.routekeeper.data.model.RoutingMode
 import com.example.routekeeper.data.model.SavedRoute
 import com.example.routekeeper.data.model.VideoExportSettings
-import com.example.routekeeper.data.repository.RouteRepository
+import com.example.routekeeper.data.repository.RouteRepositoryProvider
 import com.example.routekeeper.data.service.DeliveryParser
 import com.example.routekeeper.data.service.DevicePowerMonitor
 import com.example.routekeeper.data.service.ExportedVideoResult
-import com.example.routekeeper.data.service.GpsForegroundService
-import com.example.routekeeper.data.service.GpsTrackerService
-import com.example.routekeeper.data.service.GpsTrackingCoordinator
+import com.example.routekeeper.data.service.GpsSessionManager
 import com.example.routekeeper.data.service.ManifestVerifier
+import com.example.routekeeper.data.service.NavigationLauncher
 import com.example.routekeeper.data.service.OpenTrafficService
-import com.example.routekeeper.data.service.OsmSpeedLimitService
 import com.example.routekeeper.data.service.PdfManifestExtractor
 import com.example.routekeeper.data.service.PhotoManifestExtractor
 import com.example.routekeeper.data.service.RouteVideoExporter
@@ -64,6 +63,7 @@ data class DriverProgressSummary(
     val routeName: String = "",
     val isActiveRoute: Boolean = false,
     val isRecordingGps: Boolean = false,
+    val isAutoResumeStandby: Boolean = false,
     val activeNavigatingStopId: String? = null,
     val segmentCount: Int = 0,
     val isTrackCombined: Boolean = false,
@@ -83,29 +83,8 @@ data class DriverProgressSummary(
     val waitStops: List<QuietWaitStop> = emptyList()
 )
 
-enum class LiveImportPhase {
-    IDLE,
-    READING_PDF,
-    DECODING_STOPS,
-    GEOCODING_PINS,
-    COMPLETED,
-    ERROR
-}
-
-data class LiveImportState(
-    val isActive: Boolean = false,
-    val isPhotoImport: Boolean = false,
-    val phase: LiveImportPhase = LiveImportPhase.IDLE,
-    val sourceName: String = "",
-    val customRouteName: String? = null,
-    val pageCount: Int = 0,
-    val extractedDeparture: String? = null,
-    val stops: List<DeliveryStop> = emptyList(),
-    val verification: ManifestDropVerification? = null,
-    val latestPinnedStopId: String? = null,
-    val statusMessage: String = "",
-    val errorMessage: String? = null
-)
+typealias LiveImportPhase = com.example.routekeeper.data.model.LiveImportPhase
+typealias LiveImportState = com.example.routekeeper.data.model.LiveImportState
 
 data class CapturedRoutePhoto(
     val uri: Uri,
@@ -117,38 +96,23 @@ class RouteViewModel(
     application: Application
 ) : AndroidViewModel(application) {
 
-    private val repository = RouteRepository(application.applicationContext)
-    private val fallbackGpsTracker = GpsTrackerService(application.applicationContext)
+    private val repository = RouteRepositoryProvider.get(application)
 
     val activeDraft: StateFlow<RouteDraft?> = repository.activeDraft
     val savedRoutes: StateFlow<List<SavedRoute>> = repository.savedRoutes
     val preferences: StateFlow<MapPreferences> = repository.preferences
+    val sessionState: StateFlow<AppSessionState> = repository.sessionState
 
-    // Charging & Effective Battery Saver State
-    val isDeviceCharging: StateFlow<Boolean> = DevicePowerMonitor.observeIsCharging(application.applicationContext)
-        .stateIn(
-            viewModelScope,
-            SharingStarted.Eagerly,
-            DevicePowerMonitor.isDeviceCharging(application.applicationContext)
-        )
+    // Charging, Battery Saver, and Shared GPS Telemetry Status
+    val isDeviceCharging: StateFlow<Boolean> = GpsSessionManager.isDeviceCharging
+    val isBatterySaverActive: StateFlow<Boolean> = GpsSessionManager.isBatterySaverActive
+    val gpsStatusMessage: StateFlow<String> = GpsSessionManager.gpsStatusMessage
+    val isCarConnected: StateFlow<Boolean> = GpsSessionManager.isCarConnected
 
-    val isBatterySaverActive: StateFlow<Boolean> = combine(preferences, isDeviceCharging) { prefs, charging ->
-        DevicePowerMonitor.isBatterySaverEffective(prefs.batterySaverEnabled, charging)
-    }.stateIn(
-        viewModelScope,
-        SharingStarted.Eagerly,
-        DevicePowerMonitor.isBatterySaverEffective(
-            preferences.value.batterySaverEnabled,
-            DevicePowerMonitor.isDeviceCharging(application.applicationContext)
-        )
-    )
-
-    // GPS Telemetry Status
-    private val _gpsStatusMessage = MutableStateFlow("Tap Navigate on any stop to auto-record GPS & speed")
-    val gpsStatusMessage: StateFlow<String> = _gpsStatusMessage.asStateFlow()
+    private val restoredSession = repository.sessionState.value
 
     // Route whose Driver Progress page is currently open (null = activeDraft)
-    private val _progressTargetRouteId = MutableStateFlow<String?>(null)
+    private val _progressTargetRouteId = MutableStateFlow(restoredSession.progressTargetRouteId)
     val progressTargetRouteId: StateFlow<String?> = _progressTargetRouteId.asStateFlow()
 
     // Derived Driver Progress summary for active OR saved route
@@ -183,6 +147,7 @@ class RouteViewModel(
                 routeName = draft.name,
                 isActive = true,
                 isRecording = draft.isRecordingGps,
+                isAutoResumeStandby = draft.isAutoResumeStandby,
                 activeNavigatingStopId = draft.activeNavigatingStopId,
                 segmentCount = draft.trackSegments.size,
                 isTrackCombined = draft.isTrackCombined,
@@ -202,12 +167,12 @@ class RouteViewModel(
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), DriverProgressSummary())
 
     // Video Export Dialog & Live Process State
-    private val _isVideoExportDialogOpen = MutableStateFlow(false)
+    private val _isVideoExportDialogOpen = MutableStateFlow(restoredSession.isVideoExportDialogOpen)
     val isVideoExportDialogOpen: StateFlow<Boolean> = _isVideoExportDialogOpen.asStateFlow()
 
-    private val _videoExportTargetRouteId = MutableStateFlow<String?>(null)
+    private val _videoExportTargetRouteId = MutableStateFlow(restoredSession.videoExportTargetRouteId)
 
-    private val _videoExportSettings = MutableStateFlow(VideoExportSettings())
+    private val _videoExportSettings = MutableStateFlow(restoredSession.videoExportSettings)
     val videoExportSettings: StateFlow<VideoExportSettings> = _videoExportSettings.asStateFlow()
 
     private val _isExportingVideo = MutableStateFlow(false)
@@ -233,10 +198,14 @@ class RouteViewModel(
 
     private var videoExportJob: kotlinx.coroutines.Job? = null
 
-    private val _searchQuery = MutableStateFlow("")
+    private val _searchQuery = MutableStateFlow(restoredSession.searchQuery)
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
-    private val _selectedStop = MutableStateFlow<DeliveryStop?>(null)
+    private val _selectedStop = MutableStateFlow(
+        restoredSession.selectedStopId?.let { stopId ->
+            repository.activeDraft.value?.stops?.find { it.id == stopId }
+        }
+    )
     val selectedStop: StateFlow<DeliveryStop?> = _selectedStop.asStateFlow()
 
     private val _isOptimizing = MutableStateFlow(false)
@@ -261,7 +230,7 @@ class RouteViewModel(
     val backgroundGeocodeProgress: StateFlow<String?> = _backgroundGeocodeProgress.asStateFlow()
 
     // Direct Shared PDF & Manifest Editor State
-    private val _manifestInputText = MutableStateFlow("")
+    private val _manifestInputText = MutableStateFlow(restoredSession.manifestInputText)
     val manifestInputText: StateFlow<String> = _manifestInputText.asStateFlow()
 
     private val _isImportingPdf = MutableStateFlow(false)
@@ -276,8 +245,23 @@ class RouteViewModel(
     private val _pendingPdfNavigation = MutableStateFlow<String?>(null)
     val pendingPdfNavigation: StateFlow<String?> = _pendingPdfNavigation.asStateFlow()
 
-    private val _liveImportState = MutableStateFlow(LiveImportState())
+    private val _liveImportState = MutableStateFlow(buildRestoredLiveImportState(restoredSession.liveImportState))
     val liveImportState: StateFlow<LiveImportState> = _liveImportState.asStateFlow()
+
+    private fun buildRestoredLiveImportState(saved: LiveImportState?): LiveImportState {
+        if (saved == null || !saved.isActive || saved.stops.isEmpty()) return LiveImportState()
+        val hasPending = saved.stops.any {
+            it.geocodeStatus == GeocodeStatus.PENDING ||
+                (it.latitude == null && it.longitude == null && it.geocodeStatus != GeocodeStatus.NOT_FOUND)
+        }
+        val restoredPhase = when {
+            hasPending -> LiveImportPhase.GEOCODING_PINS
+            saved.phase == LiveImportPhase.READING_PDF || saved.phase == LiveImportPhase.DECODING_STOPS ->
+                LiveImportPhase.COMPLETED
+            else -> saved.phase
+        }
+        return saved.copy(phase = restoredPhase)
+    }
 
     // Multi-Photo Camera Route Scanner Dialog State (persisted against Activity recreation/rotation)
     private val cameraCapturePrefs = application.getSharedPreferences("route_keeper_camera_capture", Context.MODE_PRIVATE)
@@ -332,39 +316,8 @@ class RouteViewModel(
     }
 
     init {
-        viewModelScope.launch {
-            GpsTrackingCoordinator.breadcrumbs.collect { crumb ->
-                repository.appendGpsBreadcrumb(crumb)
-            }
-        }
-        viewModelScope.launch {
-            GpsTrackingCoordinator.roadLimitUpdates.collect { update ->
-                repository.updateBreadcrumbRoadLimit(
-                    breadcrumbId = update.breadcrumbId,
-                    speedLimitMph = update.speedLimitMph,
-                    roadName = update.roadName,
-                    source = update.source
-                )
-            }
-        }
-        viewModelScope.launch {
-            GpsTrackingCoordinator.statusMessage.collect { status ->
-                if (activeDraft.value?.isRecordingGps == true) {
-                    _gpsStatusMessage.value = status
-                }
-            }
-        }
-        viewModelScope.launch {
-            isBatterySaverActive.collect { saverActive ->
-                OsmSpeedLimitService.isBatterySaverActive = saverActive
-                GpsTrackingCoordinator.isBatterySaverActive = saverActive
-            }
-        }
-        viewModelScope.launch {
-            isBatterySaverActive.drop(1).collect { saverActive ->
-                reconfigureActiveGpsForCurrentSettings(saverActive)
-            }
-        }
+        GpsSessionManager.ensureInitialized(application)
+
         // Recover metadata inspection if any persisted photo stopped while "Inspecting..."
         val stuckPhotos = _capturedRoutePhotos.value.filter {
             it.orientationLabel.isBlank() || it.orientationLabel == "Inspecting..."
@@ -383,6 +336,80 @@ class RouteViewModel(
                     persistCapturedPhotoUris(updated)
                     updated
                 }
+            }
+        }
+
+        // Sanitize restored session navigation if an unfinished empty live import was killed before decoding stops
+        if (restoredSession.currentRoute == "live_import" && !_liveImportState.value.isActive) {
+            repository.updateSessionState { cur ->
+                cur.copy(currentRoute = "import", liveImportState = null)
+            }
+        }
+
+        // Keep selectedStop live-synced if Android Auto or background GPS modifies the stop
+        viewModelScope.launch {
+            repository.activeDraft.collect { draft ->
+                val curSelected = _selectedStop.value
+                if (curSelected != null && draft != null) {
+                    draft.stops.find { it.id == curSelected.id }?.let { updated ->
+                        if (updated != curSelected) {
+                            _selectedStop.value = updated
+                        }
+                    }
+                }
+            }
+        }
+
+        // Restore pending geocoding / road routing
+        resumeRestoredSessionWork()
+    }
+
+    private fun resumeRestoredSessionWork() {
+        val restoredLive = _liveImportState.value
+        val liveHasPending = restoredLive.isActive && restoredLive.stops.any {
+            it.geocodeStatus == GeocodeStatus.PENDING ||
+                (it.latitude == null && it.longitude == null && it.geocodeStatus != GeocodeStatus.NOT_FOUND)
+        }
+        if (liveHasPending) {
+            resumeLiveImportGeocoding()
+        }
+
+        val draft = repository.activeDraft.value
+        if (draft != null && !liveHasPending) {
+            val draftHasPending = draft.stops.any {
+                it.geocodeStatus == GeocodeStatus.PENDING ||
+                    (it.latitude == null && it.longitude == null && it.geocodeStatus != GeocodeStatus.NOT_FOUND)
+            }
+            if (draftHasPending) {
+                startBackgroundGeocodingForActiveDraft()
+            }
+            val pendingStart = draft.startStop?.takeIf {
+                it.latitude == null && it.longitude == null && it.geocodeStatus != GeocodeStatus.NOT_FOUND && it.address.isNotBlank()
+            }
+            val pendingEnd = draft.endStop?.takeIf {
+                it.latitude == null && it.longitude == null && it.geocodeStatus != GeocodeStatus.NOT_FOUND && it.address.isNotBlank()
+            }
+            if (pendingStart != null || pendingEnd != null) {
+                val targetDraftId = draft.id
+                viewModelScope.launch {
+                    pendingStart?.let { st ->
+                        val resolved = runCatching { RoutingService.geocodeStop(st, getApplication()) }
+                            .getOrDefault(st.copy(geocodeStatus = GeocodeStatus.NOT_FOUND))
+                        repository.updateStartPointIfMatches(targetDraftId, st.id, resolved)
+                    }
+                    pendingEnd?.let { en ->
+                        val resolved = runCatching { RoutingService.geocodeStop(en, getApplication()) }
+                            .getOrDefault(en.copy(geocodeStatus = GeocodeStatus.NOT_FOUND))
+                        repository.updateEndPointIfMatches(targetDraftId, en.id, resolved)
+                    }
+                }
+            }
+            if (!draftHasPending &&
+                draft.routingMode == RoutingMode.ROAD_NETWORK &&
+                draft.trafficSegments.isEmpty() &&
+                locatedWaypointsCount(draft) >= 2
+            ) {
+                refreshRoadNavigationForCurrentDraft()
             }
         }
     }
@@ -431,6 +458,7 @@ class RouteViewModel(
         routeName: String,
         isActive: Boolean,
         isRecording: Boolean,
+        isAutoResumeStandby: Boolean = false,
         activeNavigatingStopId: String?,
         segmentCount: Int,
         isTrackCombined: Boolean,
@@ -457,6 +485,7 @@ class RouteViewModel(
             routeName = routeName,
             isActiveRoute = isActive,
             isRecordingGps = isRecording,
+            isAutoResumeStandby = isAutoResumeStandby,
             activeNavigatingStopId = activeNavigatingStopId,
             segmentCount = segmentCount,
             isTrackCombined = isTrackCombined,
@@ -477,219 +506,101 @@ class RouteViewModel(
         )
     }
 
-    fun hasLocationPermission(): Boolean = fallbackGpsTracker.hasLocationPermission()
+    fun hasLocationPermission(): Boolean = GpsSessionManager.hasLocationPermission(getApplication())
 
     /**
      * Auto-starts background GPS & speed recording for the given stop segment when clicking Navigate.
      */
-    fun startNavigationTrackingForStop(stop: DeliveryStop): Boolean {
-        val draft = activeDraft.value ?: return false
-        if (!hasLocationPermission()) {
-            _gpsStatusMessage.value = "Grant location permission to auto-record GPS while navigating"
-            return false
-        }
-
-        val intervalSec = preferences.value.gpsIntervalSeconds.coerceIn(1, 5)
-        val saverActive = isBatterySaverActive.value
-        val effectiveInterval = DevicePowerMonitor.effectiveGpsIntervalSeconds(intervalSec, saverActive)
-        repository.beginNavigationSegment(stop.id, stop.name)
-        val startedForeground = GpsForegroundService.start(
-            context = getApplication(),
-            stopName = stop.name,
-            intervalSeconds = intervalSec,
-            batterySaverActive = saverActive
-        )
-        if (!startedForeground) {
-            fallbackGpsTracker.startTracking(
-                scope = viewModelScope,
-                intervalSeconds = intervalSec,
-                batterySaverActive = saverActive,
-                onBreadcrumb = { crumb -> repository.appendGpsBreadcrumb(crumb) },
-                onRoadLimitResolved = { update ->
-                    repository.updateBreadcrumbRoadLimit(
-                        breadcrumbId = update.breadcrumbId,
-                        speedLimitMph = update.speedLimitMph,
-                        roadName = update.roadName,
-                        source = update.source
-                    )
-                },
-                onStatusUpdate = { status -> _gpsStatusMessage.value = status }
-            )
-        }
-        val modeDesc = if (saverActive) "Battery Saver ${effectiveInterval}s" else "${effectiveInterval}s · OSM limits"
-        _gpsStatusMessage.value = "Background GPS ($modeDesc) · Navigating to ${stop.name}"
-        return true
-    }
+    fun startNavigationTrackingForStop(stop: DeliveryStop): Boolean =
+        GpsSessionManager.startNavigationTrackingForStop(getApplication(), stop)
 
     fun launchExternalNavigation(context: Context, stop: DeliveryStop) {
         val navApp = preferences.value.defaultNavApp
-        val lat = stop.latitude
-        val lon = stop.longitude
-        val encodedAddr = Uri.encode(stop.address)
-
-        val primaryUri = when (navApp) {
-            "waze" -> if (lat != null && lon != null) {
-                Uri.parse("https://waze.com/ul?ll=$lat,$lon&navigate=yes")
-            } else {
-                Uri.parse("https://waze.com/ul?q=$encodedAddr&navigate=yes")
-            }
-            "osm" -> if (lat != null && lon != null) {
-                Uri.parse("geo:$lat,$lon?q=$lat,$lon(${Uri.encode(stop.name)})")
-            } else {
-                Uri.parse("geo:0,0?q=$encodedAddr")
-            }
-            else -> if (lat != null && lon != null) {
-                Uri.parse("google.navigation:q=$lat,$lon")
-            } else {
-                Uri.parse("google.navigation:q=$encodedAddr")
-            }
-        }
-
-        val fallbackGeoUri = if (lat != null && lon != null) {
-            Uri.parse("geo:$lat,$lon?q=$lat,$lon(${Uri.encode(stop.name)})")
-        } else {
-            Uri.parse("geo:0,0?q=$encodedAddr")
-        }
-
-        val launchedPrimary = runCatching {
-            context.startActivity(Intent(Intent.ACTION_VIEW, primaryUri))
-        }.isSuccess
-
-        if (!launchedPrimary) {
-            runCatching {
-                context.startActivity(Intent(Intent.ACTION_VIEW, fallbackGeoUri))
-            }
-        }
-    }
-
-    fun startRouteTracking(): Boolean {
-        val draft = activeDraft.value ?: return false
-        val nextStop = draft.stops.firstOrNull { !it.delivered }
-        return if (nextStop != null) {
-            startNavigationTrackingForStop(nextStop)
-        } else {
-            val intervalSec = preferences.value.gpsIntervalSeconds.coerceIn(1, 5)
-            val saverActive = isBatterySaverActive.value
-            val effectiveInterval = DevicePowerMonitor.effectiveGpsIntervalSeconds(intervalSec, saverActive)
-            if (!hasLocationPermission()) {
-                _gpsStatusMessage.value = "Location permission required to record ${effectiveInterval}s GPS & OSM speed telemetry."
-                return false
-            }
-            val startedForeground = GpsForegroundService.start(
-                context = getApplication(),
-                stopName = draft.name,
-                intervalSeconds = intervalSec,
-                batterySaverActive = saverActive
+        repository.updateSessionState {
+            it.copy(
+                selectedStopId = stop.id,
+                autoSelectedStopId = stop.id
             )
-            if (!startedForeground) {
-                fallbackGpsTracker.startTracking(
-                    scope = viewModelScope,
-                    intervalSeconds = intervalSec,
-                    batterySaverActive = saverActive,
-                    onBreadcrumb = { crumb -> repository.appendGpsBreadcrumb(crumb) },
-                    onRoadLimitResolved = { update ->
-                        repository.updateBreadcrumbRoadLimit(
-                            breadcrumbId = update.breadcrumbId,
-                            speedLimitMph = update.speedLimitMph,
-                            roadName = update.roadName,
-                            source = update.source
-                        )
-                    },
-                    onStatusUpdate = { status -> _gpsStatusMessage.value = status }
+        }
+        repository.flushPersistence()
+
+        val launchedOnPhone = NavigationLauncher.launchOnPhone(context, stop, navApp)
+        if (!launchedOnPhone) {
+            val launchedOnCar = GpsSessionManager.tryLaunchNavigationOnConnectedCar(stop, navApp)
+            if (!launchedOnCar) {
+                GpsSessionManager.setStatusMessage(
+                    getApplication(),
+                    "Install Google Maps, Waze, or a map app to start turn-by-turn guidance"
                 )
             }
-            repository.setRouteTrackingState(recording = true)
-            val modeDesc = if (saverActive) "Battery Saver ${effectiveInterval}s" else "${effectiveInterval}s · OSM limits"
-            _gpsStatusMessage.value = "Background GPS ($modeDesc) active"
-            true
         }
     }
 
-    private fun reconfigureActiveGpsForCurrentSettings(saverActive: Boolean) {
-        val draft = activeDraft.value ?: return
-        if (draft.isRecordingGps != true || !hasLocationPermission()) return
-        val intervalSec = preferences.value.gpsIntervalSeconds.coerceIn(1, 5)
-        val effectiveInterval = DevicePowerMonitor.effectiveGpsIntervalSeconds(intervalSec, saverActive)
-        val activeStopName = draft.activeNavigatingStopId?.let { id ->
-            draft.stops.find { it.id == id }?.name
-        } ?: draft.name
+    fun startRouteTracking(): Boolean = GpsSessionManager.startRouteTracking(getApplication())
 
-        val startedForeground = GpsForegroundService.start(
-            context = getApplication(),
-            stopName = activeStopName,
-            intervalSeconds = intervalSec,
-            batterySaverActive = saverActive
-        )
-        if (!startedForeground) {
-            fallbackGpsTracker.startTracking(
-                scope = viewModelScope,
-                intervalSeconds = intervalSec,
-                batterySaverActive = saverActive,
-                onBreadcrumb = { crumb -> repository.appendGpsBreadcrumb(crumb) },
-                onRoadLimitResolved = { update ->
-                    repository.updateBreadcrumbRoadLimit(
-                        breadcrumbId = update.breadcrumbId,
-                        speedLimitMph = update.speedLimitMph,
-                        roadName = update.roadName,
-                        source = update.source
-                    )
-                },
-                onStatusUpdate = { status -> _gpsStatusMessage.value = status }
-            )
-        }
-        val modeTag = if (saverActive) "Battery Saver (${effectiveInterval}s)" else "${effectiveInterval}s"
-        _gpsStatusMessage.value = "GPS polling adjusted to $modeTag · $activeStopName"
-    }
-
-    fun stopRouteTracking() {
-        fallbackGpsTracker.stopTracking()
-        GpsForegroundService.stop(getApplication())
-        repository.pauseNavigationSegment()
-        val draft = activeDraft.value
-        _gpsStatusMessage.value = if (draft?.isTrackCombined == true) {
-            "All stops done · ${draft.trackSegments.size} segments combined (${draft.actualTrack.size} pts)"
-        } else {
-            "GPS paused (${draft?.actualTrack?.size ?: 0} pts saved) · Tap Navigate on next stop to resume"
-        }
-    }
+    fun stopRouteTracking() = GpsSessionManager.stopRouteTracking(getApplication())
 
     fun setProgressTargetRoute(routeId: String?) {
         _progressTargetRouteId.value = routeId
+        repository.updateSessionState { it.copy(progressTargetRouteId = routeId) }
     }
 
     fun setSearchQuery(query: String) {
         _searchQuery.value = query
+        repository.updateSessionState { it.copy(searchQuery = query) }
     }
 
     fun selectStop(stop: DeliveryStop?) {
         _selectedStop.value = stop
+        repository.updateSessionState { it.copy(selectedStopId = stop?.id) }
+    }
+
+    fun updateNavigationSession(
+        currentRoute: String,
+        driverProgressReturnRoute: String,
+        preRouteReturnRoute: String,
+        selectedStopId: String?
+    ) {
+        repository.updateSessionState { cur ->
+            cur.copy(
+                currentRoute = currentRoute,
+                driverProgressReturnRoute = driverProgressReturnRoute,
+                preRouteReturnRoute = preRouteReturnRoute,
+                selectedStopId = selectedStopId
+            )
+        }
+    }
+
+    fun flushPersistenceNow() {
+        val currentLive = _liveImportState.value
+        repository.updateSessionState { cur ->
+            cur.copy(
+                progressTargetRouteId = _progressTargetRouteId.value,
+                manifestInputText = _manifestInputText.value,
+                searchQuery = _searchQuery.value,
+                gpsStatusMessage = gpsStatusMessage.value,
+                isVideoExportDialogOpen = _isVideoExportDialogOpen.value,
+                videoExportTargetRouteId = _videoExportTargetRouteId.value,
+                videoExportSettings = _videoExportSettings.value,
+                liveImportState = if (currentLive.isActive && currentLive.stops.isNotEmpty()) currentLive else null
+            )
+        }
+        repository.flushPersistence()
     }
 
     fun markStopDelivered(stopId: String) {
-        val update = repository.markStopDelivered(stopId)
+        GpsSessionManager.markStopDelivered(getApplication(), stopId)
         _selectedStop.value?.let { current ->
             if (current.id == stopId) {
                 val updated = activeDraft.value?.stops?.find { it.id == stopId }
                 _selectedStop.value = updated ?: current.copy(delivered = !current.delivered)
             }
         }
-
-        if (update.shouldStopRecording) {
-            fallbackGpsTracker.stopTracking()
-            GpsForegroundService.stop(getApplication())
-        }
-
-        if (update.allDeliveriesCompleted) {
-            _gpsStatusMessage.value =
-                "✓ All stops complete · ${update.combinedSegmentCount} GPS segment(s) joined (${update.combinedBreadcrumbCount} pts)"
-        } else if (update.shouldStopRecording) {
-            _gpsStatusMessage.value =
-                "Delivery complete · GPS stopped. Tap Navigate on next stop to resume"
-        }
     }
 
     fun setManifestInputText(text: String) {
         _manifestInputText.value = text
+        repository.updateSessionState { it.copy(manifestInputText = text) }
     }
 
     fun clearPdfImportStatus() {
@@ -854,6 +765,7 @@ class RouteViewModel(
                         statusMessage = completionSummary
                     )
                 }
+                repository.updateSessionState { it.copy(liveImportState = _liveImportState.value) }
                 _pdfImportMessage.value = "Imported ${geocodedStops.size} stops from \"${extraction.fileName}\""
             } catch (ce: CancellationException) {
                 throw ce
@@ -1129,6 +1041,7 @@ class RouteViewModel(
                         statusMessage = completionSummary
                     )
                 }
+                repository.updateSessionState { it.copy(liveImportState = _liveImportState.value) }
                 _pdfImportMessage.value = "Imported ${geocodedStops.size} stops from ${extraction.photoCount} photo(s)"
             } catch (ce: CancellationException) {
                 throw ce
@@ -1150,6 +1063,69 @@ class RouteViewModel(
         }
     }
 
+    private fun resumeLiveImportGeocoding() {
+        val state = _liveImportState.value
+        val pendingStops = state.stops.filter {
+            it.geocodeStatus == GeocodeStatus.PENDING ||
+                (it.latitude == null && it.longitude == null && it.geocodeStatus != GeocodeStatus.NOT_FOUND)
+        }
+        if (!state.isActive || pendingStops.isEmpty()) return
+
+        liveImportJob?.cancel()
+        liveImportJob = viewModelScope.launch {
+            _isImportingPdf.value = true
+            try {
+                val totalCount = state.stops.size
+                RoutingService.geocodeStopsStreaming(
+                    stops = pendingStops,
+                    context = getApplication(),
+                    onStopUpdated = { _, updatedStop, msg ->
+                        _liveImportState.update { cur ->
+                            val updatedList = cur.stops.map { existing ->
+                                if (existing.id == updatedStop.id) updatedStop else existing
+                            }
+                            val resolvedCount = updatedList.count { it.geocodeStatus != GeocodeStatus.PENDING }
+                            val pinnedCount = updatedList.count { it.latitude != null && it.longitude != null }
+                            cur.copy(
+                                stops = updatedList,
+                                latestPinnedStopId = if (updatedStop.latitude != null) updatedStop.id else cur.latestPinnedStopId,
+                                statusMessage = "$msg · $pinnedCount/$resolvedCount pinned ($totalCount total)"
+                            )
+                        }
+                    }
+                )
+                val finalStops = _liveImportState.value.stops
+                val latestState = _liveImportState.value
+                val pinnedTotal = finalStops.count { it.latitude != null && it.longitude != null }
+                val unlocatedTotal = finalStops.size - pinnedTotal
+                val completionSummary = if (unlocatedTotal == 0) {
+                    "All ${finalStops.size} deliveries pinned on map!"
+                } else {
+                    "Pinned $pinnedTotal of ${finalStops.size} stops ($unlocatedTotal need address check)"
+                }
+                _liveImportState.update { cur ->
+                    cur.copy(
+                        phase = LiveImportPhase.COMPLETED,
+                        statusMessage = completionSummary
+                    )
+                }
+                val existingDraft = activeDraft.value
+                if (existingDraft == null || existingDraft.stops.size == finalStops.size) {
+                    createOrReplaceDraftFromStops(
+                        stops = finalStops,
+                        sourceName = latestState.sourceName.ifBlank { "Manifest" },
+                        customRouteName = latestState.customRouteName,
+                        extractedDeparture = latestState.extractedDeparture,
+                        manifestVerification = latestState.verification
+                    )
+                }
+                repository.updateSessionState { it.copy(liveImportState = _liveImportState.value) }
+            } finally {
+                _isImportingPdf.value = false
+            }
+        }
+    }
+
     fun cancelLiveImport() {
         val state = _liveImportState.value
         liveImportJob?.cancel()
@@ -1164,9 +1140,11 @@ class RouteViewModel(
                 manifestVerification = state.verification
             )
             _liveImportState.value = LiveImportState()
+            repository.updateSessionState { it.copy(liveImportState = null) }
             startBackgroundGeocodingForActiveDraft()
         } else {
             _liveImportState.value = LiveImportState()
+            repository.updateSessionState { it.copy(liveImportState = null) }
         }
     }
 
@@ -1183,6 +1161,7 @@ class RouteViewModel(
             manifestVerification = state.verification
         )
         _liveImportState.value = LiveImportState()
+        repository.updateSessionState { it.copy(liveImportState = null) }
         clearCapturedPhotos()
         startBackgroundGeocodingForActiveDraft()
         return true
@@ -1270,7 +1249,7 @@ class RouteViewModel(
         extractedDeparture: String?,
         manifestVerification: ManifestDropVerification? = null
     ): RouteDraft {
-        if (activeDraft.value?.isRecordingGps == true) {
+        if (activeDraft.value?.isRecordingGps == true || activeDraft.value?.isAutoResumeStandby == true) {
             stopRouteTracking()
         }
         val cleanStops = stops.map { it.copy(delivered = false, deliveredAt = null) }
@@ -1290,7 +1269,10 @@ class RouteViewModel(
             manifestVerification = manifestVerification
         )
         repository.setDraft(draft)
-        _gpsStatusMessage.value = "Tap Navigate on any stop to auto-record GPS & speed"
+        GpsSessionManager.setStatusMessage(
+            getApplication(),
+            "Tap Navigate on any stop to auto-record GPS & speed"
+        )
         return draft
     }
 
@@ -1772,15 +1754,18 @@ class RouteViewModel(
     }
 
     fun loadSavedRouteAsActive(route: SavedRoute) {
-        if (activeDraft.value?.isRecordingGps == true) {
+        if (activeDraft.value?.isRecordingGps == true || activeDraft.value?.isAutoResumeStandby == true) {
             stopRouteTracking()
         }
         repository.loadSavedRouteIntoDraft(route)
-        _gpsStatusMessage.value = when {
-            route.isTrackCombined -> "All stops done · ${route.trackSegments.size} segments combined (${route.actualTrack.size} pts)"
-            route.actualTrack.isNotEmpty() -> "${route.actualTrack.size} saved GPS pts · Tap Navigate to resume"
-            else -> "Tap Navigate on any stop to auto-record GPS & speed"
-        }
+        GpsSessionManager.setStatusMessage(
+            getApplication(),
+            when {
+                route.isTrackCombined -> "All stops done · ${route.trackSegments.size} segments combined (${route.actualTrack.size} pts)"
+                route.actualTrack.isNotEmpty() -> "${route.actualTrack.size} saved GPS pts · Tap Navigate to resume"
+                else -> "Tap Navigate on any stop to auto-record GPS & speed"
+            }
+        )
         if (route.trafficSegments.isEmpty() || route.path.size <= route.stops.size) {
             refreshRoadNavigationForCurrentDraft()
         } else if (route.openTrafficReport == null) {
@@ -1802,7 +1787,8 @@ class RouteViewModel(
         repository.updatePreferences(prefs.copy(gpsIntervalSeconds = newInterval))
 
         if (oldInterval != newInterval || oldBatterySaver != prefs.batterySaverEnabled) {
-            reconfigureActiveGpsForCurrentSettings(
+            GpsSessionManager.reconfigureActiveGpsForCurrentSettings(
+                getApplication(),
                 DevicePowerMonitor.isBatterySaverEffective(prefs.batterySaverEnabled, isDeviceCharging.value)
             )
         }
@@ -1819,6 +1805,13 @@ class RouteViewModel(
         val defaultSource = if (preferActualTrack && trackSize >= 2) "actual" else "planned"
         _videoExportSettings.value = _videoExportSettings.value.copy(videoSource = defaultSource)
         _isVideoExportDialogOpen.value = true
+        repository.updateSessionState {
+            it.copy(
+                isVideoExportDialogOpen = true,
+                videoExportTargetRouteId = targetRouteId,
+                videoExportSettings = _videoExportSettings.value
+            )
+        }
     }
 
     fun closeVideoExportDialog() {
@@ -1826,10 +1819,12 @@ class RouteViewModel(
         _isExportingVideo.value = false
         _isSavingToGallery.value = false
         _isVideoExportDialogOpen.value = false
+        repository.updateSessionState { it.copy(isVideoExportDialogOpen = false) }
     }
 
     fun updateVideoExportSettings(settings: VideoExportSettings) {
         _videoExportSettings.value = settings
+        repository.updateSessionState { it.copy(videoExportSettings = settings) }
     }
 
     fun getTargetActualTrackSampleCount(): Int = getExportTargetTrack(_videoExportTargetRouteId.value).size
@@ -1911,7 +1906,7 @@ class RouteViewModel(
     }
 
     override fun onCleared() {
+        flushPersistenceNow()
         super.onCleared()
-        fallbackGpsTracker.stopTracking()
     }
 }

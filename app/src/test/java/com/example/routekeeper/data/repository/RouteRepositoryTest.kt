@@ -1,20 +1,27 @@
 package com.example.routekeeper.data.repository
 
+import com.example.routekeeper.data.model.AppSessionState
 import com.example.routekeeper.data.model.AppThemeId
 import com.example.routekeeper.data.model.Coordinate
 import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.model.DeliveryTimeWindow
 import com.example.routekeeper.data.model.GeocodeStatus
 import com.example.routekeeper.data.model.GpsBreadcrumb
+import com.example.routekeeper.data.model.LiveImportPhase
+import com.example.routekeeper.data.model.LiveImportState
 import com.example.routekeeper.data.model.MapPreferences
 import com.example.routekeeper.data.model.RouteDraft
 import com.example.routekeeper.data.model.RouteStep
 import com.example.routekeeper.data.model.RoutingMode
 import com.example.routekeeper.data.model.TrafficLevel
 import com.example.routekeeper.data.model.TrafficRouteSegment
+import com.example.routekeeper.data.model.VideoExportSettings
 import com.example.routekeeper.data.service.RoadNavigationResult
+import java.io.File
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -378,6 +385,264 @@ class RouteRepositoryTest {
         assertFalse(summary.contains("OSRM", ignoreCase = true))
         assertTrue(summary.contains("Live road traffic"))
     }
+
+    @Test
+    fun `active draft delivery progress gps track saved history and session state persist across restart`() {
+        val tempDir = Files.createTempDirectory("rk_persist_full").toFile()
+        try {
+            val repo = RouteRepository(context = null, persistenceDir = tempDir)
+            val stops = listOf(
+                DeliveryStop(
+                    id = "stop-1",
+                    name = "Customer One",
+                    phone = "+447700900011",
+                    address = "10 Downing Street, London",
+                    dropNumber = "1",
+                    sourceSequence = 1,
+                    latitude = 51.503364,
+                    longitude = -0.127625,
+                    geocodeStatus = GeocodeStatus.LOCATED,
+                    timeWindow = DeliveryTimeWindow("09:00", "10:00", 1, "09:00 – 10:00")
+                ),
+                DeliveryStop(
+                    id = "stop-2",
+                    name = "Customer Two",
+                    phone = "+447700900022",
+                    address = "221B Baker Street, London",
+                    dropNumber = "2",
+                    sourceSequence = 2,
+                    latitude = 51.523767,
+                    longitude = -0.158556,
+                    geocodeStatus = GeocodeStatus.LOCATED,
+                    timeWindow = DeliveryTimeWindow("10:00", "11:00", 1, "10:00 – 11:00")
+                )
+            )
+            repo.setDraft(
+                RouteDraft(
+                    id = "draft-persist-1",
+                    name = "Morning Loop",
+                    sourceName = "manifest.pdf",
+                    createdAt = "04 Dec 2026",
+                    stops = stops,
+                    baseFastestOrderIds = stops.map { it.id },
+                    path = stops.map { Coordinate(it.latitude!!, it.longitude!!) },
+                    routingMode = RoutingMode.ROAD_NETWORK,
+                    distanceMeters = 4200.0,
+                    durationSeconds = 780.0,
+                    departureStartTime = "08:45"
+                )
+            )
+            repo.beginNavigationSegment("stop-1", "Customer One")
+            repo.appendGpsBreadcrumb(
+                GpsBreadcrumb(
+                    id = "gps-1",
+                    timestampMs = 1700000000000L,
+                    timeLabel = "08:50:12",
+                    latitude = 51.504,
+                    longitude = -0.128,
+                    speedMps = 13.4f,
+                    speedMph = 30.0f,
+                    speedKmh = 48.3f,
+                    speedLimitMph = 30f,
+                    roadName = "Whitehall"
+                )
+            )
+            repo.markStopDelivered("stop-1")
+            repo.beginNavigationSegment("stop-2", "Customer Two")
+            repo.appendGpsBreadcrumb(
+                GpsBreadcrumb(
+                    id = "gps-2",
+                    timestampMs = 1700000060000L,
+                    timeLabel = "08:51:12",
+                    latitude = 51.512,
+                    longitude = -0.141,
+                    speedMps = 11.2f,
+                    speedMph = 25.0f,
+                    speedKmh = 40.2f,
+                    speedLimitMph = 30f,
+                    roadName = "Regent Street"
+                )
+            )
+            repo.saveActiveDraftToHistory()
+
+            repo.updateSessionState {
+                AppSessionState(
+                    currentRoute = "stop_detail",
+                    driverProgressReturnRoute = "history",
+                    preRouteReturnRoute = "route",
+                    selectedStopId = "stop-2",
+                    progressTargetRouteId = "target-route-id",
+                    manifestInputText = "Customer Three - 5 Fleet Street",
+                    searchQuery = "Baker",
+                    gpsStatusMessage = "Recording active segment",
+                    isVideoExportDialogOpen = true,
+                    videoExportTargetRouteId = "target-route-id",
+                    videoExportSettings = VideoExportSettings(
+                        videoSource = "actual",
+                        durationSeconds = 30,
+                        resolution = "1080p"
+                    ),
+                    liveImportState = LiveImportState(
+                        isActive = true,
+                        sourceName = "manifest.pdf",
+                        phase = LiveImportPhase.GEOCODING_PINS,
+                        stops = stops
+                    )
+                )
+            }
+            repo.flushPersistence()
+
+            // Simulate force-close & fresh process launch by creating a brand new repository instance
+            val reloaded = RouteRepository(context = null, persistenceDir = tempDir)
+
+            val restoredDraft = reloaded.activeDraft.value
+            assertNotNull(restoredDraft)
+            assertEquals("draft-persist-1", restoredDraft!!.id)
+            assertEquals("Morning Loop", restoredDraft.name)
+            assertTrue(restoredDraft.isRecordingGps)
+            assertEquals("stop-2", restoredDraft.activeNavigatingStopId)
+            assertEquals(2, restoredDraft.trackSegments.size)
+            assertEquals(2, restoredDraft.actualTrack.size)
+            assertTrue(restoredDraft.stops.first { it.id == "stop-1" }.delivered)
+            assertFalse(restoredDraft.stops.first { it.id == "stop-2" }.delivered)
+
+            assertEquals(1, reloaded.savedRoutes.value.size)
+            assertEquals("Morning Loop", reloaded.savedRoutes.value.first().name)
+            assertEquals(2, reloaded.savedRoutes.value.first().actualTrack.size)
+
+            val restoredSession = reloaded.sessionState.value
+            assertEquals("stop_detail", restoredSession.currentRoute)
+            assertEquals("history", restoredSession.driverProgressReturnRoute)
+            assertEquals("route", restoredSession.preRouteReturnRoute)
+            assertEquals("stop-2", restoredSession.selectedStopId)
+            assertEquals("target-route-id", restoredSession.progressTargetRouteId)
+            assertEquals("Customer Three - 5 Fleet Street", restoredSession.manifestInputText)
+            assertEquals("Baker", restoredSession.searchQuery)
+            assertEquals("Recording active segment", restoredSession.gpsStatusMessage)
+            assertTrue(restoredSession.isVideoExportDialogOpen)
+            assertEquals("target-route-id", restoredSession.videoExportTargetRouteId)
+            assertEquals(30, restoredSession.videoExportSettings.durationSeconds)
+            assertEquals("1080p", restoredSession.videoExportSettings.resolution)
+            assertTrue(restoredSession.liveImportState!!.isActive)
+            assertEquals("manifest.pdf", restoredSession.liveImportState!!.sourceName)
+            assertEquals(LiveImportPhase.GEOCODING_PINS, restoredSession.liveImportState!!.phase)
+            assertEquals(2, restoredSession.liveImportState!!.stops.size)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `clearing active draft and deleting saved routes persists across restart`() {
+        val tempDir = Files.createTempDirectory("rk_persist_delete").toFile()
+        try {
+            val repo = RouteRepository(context = null, persistenceDir = tempDir)
+            repo.setDraft(
+                RouteDraft(
+                    id = "d-del",
+                    name = "To Delete",
+                    sourceName = "test",
+                    createdAt = "04 Dec 2026",
+                    stops = emptyList(),
+                    path = emptyList()
+                )
+            )
+            repo.saveActiveDraftToHistory()
+            repo.flushPersistence()
+            assertEquals(1, repo.savedRoutes.value.size)
+
+            val savedId = repo.savedRoutes.value.first().id
+            repo.deleteSavedRoute(savedId)
+            repo.setDraft(null)
+            repo.flushPersistence()
+
+            val reloaded = RouteRepository(context = null, persistenceDir = tempDir)
+            assertNull(reloaded.activeDraft.value)
+            assertTrue(reloaded.savedRoutes.value.isEmpty())
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `corrupt persistence files fall back safely without throwing`() {
+        val tempDir = Files.createTempDirectory("rk_persist_corrupt").toFile()
+        try {
+            File(tempDir, "active_draft.json").writeText("{not valid json")
+            File(tempDir, "saved_routes.json").writeText("[broken")
+            File(tempDir, "session_state.json").writeText("corrupted")
+
+            val reloaded = RouteRepository(context = null, persistenceDir = tempDir)
+            assertNull(reloaded.activeDraft.value)
+            assertTrue(reloaded.savedRoutes.value.isEmpty())
+            assertEquals("home", reloaded.sessionState.value.currentRoute)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `autoPauseOnArrival persists departure standby until final delivery or manual stop`() {
+        val tempDir = Files.createTempDirectory("rk_standby_test").toFile()
+        try {
+            val repo = RouteRepository(context = null, persistenceDir = tempDir)
+            val stops = listOf(
+                DeliveryStop(
+                    id = "s1",
+                    name = "Stop 1",
+                    phone = "",
+                    address = "10 Downing St",
+                    latitude = 51.503364,
+                    longitude = -0.127625,
+                    geocodeStatus = GeocodeStatus.LOCATED
+                ),
+                DeliveryStop(
+                    id = "s2",
+                    name = "Stop 2",
+                    phone = "",
+                    address = "221B Baker St",
+                    latitude = 51.523767,
+                    longitude = -0.158556,
+                    geocodeStatus = GeocodeStatus.LOCATED
+                )
+            )
+            repo.setDraft(
+                RouteDraft(
+                    id = "draft-auto",
+                    name = "Auto Trip Route",
+                    sourceName = "test",
+                    createdAt = "04 Dec 2026",
+                    stops = stops,
+                    path = stops.map { Coordinate(it.latitude!!, it.longitude!!) }
+                )
+            )
+
+            repo.beginNavigationSegment("s1", "Stop 1")
+            assertTrue(repo.activeDraft.value!!.isRecordingGps)
+
+            val armed = repo.autoPauseOnArrival("s1", 51.5034, -0.1276)
+            assertTrue(armed)
+            repo.flushPersistence()
+
+            val reloaded = RouteRepository(context = null, persistenceDir = tempDir)
+            val d1 = reloaded.activeDraft.value!!
+            assertFalse(d1.isRecordingGps)
+            assertTrue(d1.isAutoResumeStandby)
+            assertEquals("s1", d1.arrivedAnchorStopId)
+            assertEquals(51.5034, d1.arrivedAnchorLat!!, 0.0001)
+
+            // Mark Stop 1 delivered: standby remains armed for driving away to Stop 2
+            reloaded.markStopDelivered("s1")
+            assertTrue(reloaded.activeDraft.value!!.isAutoResumeStandby)
+
+            // Deliver Stop 2 (final stop): standby and recording both disarm completely
+            reloaded.markStopDelivered("s2")
+            val doneDraft = reloaded.activeDraft.value!!
+            assertFalse(doneDraft.isRecordingGps)
+            assertFalse(doneDraft.isAutoResumeStandby)
+            assertNull(doneDraft.arrivedAnchorStopId)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }
-
-

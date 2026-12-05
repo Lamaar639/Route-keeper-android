@@ -2,6 +2,7 @@ package com.example.routekeeper.data.repository
 
 import android.content.Context
 import com.example.routekeeper.data.model.AlternativeRouteOption
+import com.example.routekeeper.data.model.AppSessionState
 import com.example.routekeeper.data.model.AppThemeId
 import com.example.routekeeper.data.model.Coordinate
 import com.example.routekeeper.data.model.DeliveryStop
@@ -20,10 +21,14 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
 
 data class StopCompletionUpdate(
     val stopNowDelivered: Boolean,
@@ -34,21 +39,162 @@ data class StopCompletionUpdate(
     val combinedBreadcrumbCount: Int
 )
 
-class RouteRepository(context: Context? = null) {
+object RouteRepositoryProvider {
+    @Volatile
+    private var instance: RouteRepository? = null
+
+    fun get(context: Context): RouteRepository {
+        val appCtx = context.applicationContext
+        return instance ?: synchronized(this) {
+            instance ?: RouteRepository(appCtx).also { instance = it }
+        }
+    }
+}
+
+class RouteRepository(
+    context: Context? = null,
+    private val persistenceDir: File? = context?.applicationContext?.filesDir?.let { File(it, "routekeeper_state") }
+) {
 
     private val sharedPrefs = context?.applicationContext?.getSharedPreferences(
         "routekeeper_preferences",
         Context.MODE_PRIVATE
     )
 
-    private val _activeDraft = MutableStateFlow<RouteDraft?>(null)
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+        coerceInputValues = true
+    }
+
+    private val persistLock = Any()
+    private val persistExecutor = persistenceDir?.let {
+        Executors.newSingleThreadExecutor { r ->
+            Thread(r, "RouteKeeper-Persist").apply { isDaemon = true }
+        }
+    }
+
+    @Volatile
+    private var lastGpsWriteMs: Long = 0L
+
+    private val _activeDraft = MutableStateFlow(loadPersistedDraft())
     val activeDraft: StateFlow<RouteDraft?> = _activeDraft.asStateFlow()
 
-    private val _savedRoutes = MutableStateFlow<List<SavedRoute>>(emptyList())
+    private val _savedRoutes = MutableStateFlow(loadPersistedSavedRoutes())
     val savedRoutes: StateFlow<List<SavedRoute>> = _savedRoutes.asStateFlow()
+
+    private val _sessionState = MutableStateFlow(loadPersistedSessionState())
+    val sessionState: StateFlow<AppSessionState> = _sessionState.asStateFlow()
 
     private val _preferences = MutableStateFlow(loadPersistedPreferences())
     val preferences: StateFlow<MapPreferences> = _preferences.asStateFlow()
+
+    private fun draftFile(): File? = persistenceDir?.let { File(it, "active_draft.json") }
+    private fun savedRoutesFile(): File? = persistenceDir?.let { File(it, "saved_routes.json") }
+    private fun sessionFile(): File? = persistenceDir?.let { File(it, "session_state.json") }
+
+    private fun loadPersistedDraft(): RouteDraft? {
+        val file = draftFile() ?: return null
+        return runCatching {
+            if (!file.exists()) return null
+            val raw = file.readText(Charsets.UTF_8)
+            if (raw.isBlank()) null else json.decodeFromString<RouteDraft>(raw)
+        }.getOrNull()
+    }
+
+    private fun loadPersistedSavedRoutes(): List<SavedRoute> {
+        val file = savedRoutesFile() ?: return emptyList()
+        return runCatching {
+            if (!file.exists()) return emptyList()
+            val raw = file.readText(Charsets.UTF_8)
+            if (raw.isBlank()) emptyList() else json.decodeFromString<List<SavedRoute>>(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    private fun loadPersistedSessionState(): AppSessionState {
+        val file = sessionFile() ?: return AppSessionState()
+        return runCatching {
+            if (!file.exists()) return AppSessionState()
+            val raw = file.readText(Charsets.UTF_8)
+            if (raw.isBlank()) AppSessionState() else json.decodeFromString<AppSessionState>(raw)
+        }.getOrDefault(AppSessionState())
+    }
+
+    private fun atomicWriteFile(file: File, content: String) {
+        val dir = file.parentFile ?: return
+        if (!dir.exists()) dir.mkdirs()
+        val tmp = File(dir, "${file.name}.tmp")
+        tmp.writeText(content, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
+    }
+
+    private fun writeActiveDraftSnapshot() {
+        val file = draftFile() ?: return
+        synchronized(persistLock) {
+            val draft = _activeDraft.value
+            runCatching {
+                if (draft == null) {
+                    if (file.exists()) file.delete()
+                    File(file.parentFile, "${file.name}.tmp").delete()
+                } else {
+                    atomicWriteFile(file, json.encodeToString(draft))
+                }
+            }
+        }
+    }
+
+    private fun writeSavedRoutesSnapshot() {
+        val file = savedRoutesFile() ?: return
+        synchronized(persistLock) {
+            val routes = _savedRoutes.value
+            runCatching {
+                atomicWriteFile(file, json.encodeToString(routes))
+            }
+        }
+    }
+
+    private fun writeSessionSnapshot() {
+        val file = sessionFile() ?: return
+        synchronized(persistLock) {
+            val session = _sessionState.value
+            runCatching {
+                atomicWriteFile(file, json.encodeToString(session))
+            }
+        }
+    }
+
+    private fun scheduleActiveDraftPersist(throttledForGps: Boolean = false) {
+        val exec = persistExecutor ?: return
+        if (throttledForGps) {
+            val now = System.currentTimeMillis()
+            if (now - lastGpsWriteMs < 1500L) return
+            lastGpsWriteMs = now
+        }
+        exec.execute { writeActiveDraftSnapshot() }
+    }
+
+    private fun scheduleSavedRoutesPersist() {
+        persistExecutor?.execute { writeSavedRoutesSnapshot() }
+    }
+
+    private fun scheduleSessionPersist() {
+        persistExecutor?.execute { writeSessionSnapshot() }
+    }
+
+    fun flushPersistence() {
+        if (persistenceDir == null) return
+        writeActiveDraftSnapshot()
+        writeSavedRoutesSnapshot()
+        writeSessionSnapshot()
+    }
+
+    fun updateSessionState(transform: (AppSessionState) -> AppSessionState) {
+        _sessionState.update(transform)
+        scheduleSessionPersist()
+    }
 
     private fun loadPersistedPreferences(): MapPreferences {
         val sp = sharedPrefs ?: return MapPreferences()
@@ -68,6 +214,7 @@ class RouteRepository(context: Context? = null) {
 
     fun setDraft(draft: RouteDraft?) {
         _activeDraft.value = draft
+        scheduleActiveDraftPersist()
     }
 
     private fun buildRouteCoordinates(
@@ -100,6 +247,7 @@ class RouteRepository(context: Context? = null) {
                 waitStops = waitStops
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun updateStartAndEndPoints(startStop: DeliveryStop?, endStop: DeliveryStop?) {
@@ -128,6 +276,7 @@ class RouteRepository(context: Context? = null) {
                 durationSeconds = if (newPath.size >= 2) newDist / 416.0 * 60.0 else current.durationSeconds
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun updateStartPoint(startStop: DeliveryStop?) {
@@ -155,6 +304,7 @@ class RouteRepository(context: Context? = null) {
                 durationSeconds = if (newPath.size >= 2) newDist / 416.0 * 60.0 else 0.0
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun updateEndPoint(endStop: DeliveryStop?) {
@@ -182,6 +332,7 @@ class RouteRepository(context: Context? = null) {
                 durationSeconds = if (newPath.size >= 2) newDist / 416.0 * 60.0 else 0.0
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun updateStartPointIfMatches(draftId: String, expectedStopId: String, resolvedStop: DeliveryStop) {
@@ -211,6 +362,7 @@ class RouteRepository(context: Context? = null) {
                 durationSeconds = if (current.path.size <= current.stops.size + 2 && newPath.size >= 2) newDist / 416.0 * 60.0 else current.durationSeconds
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun updateEndPointIfMatches(draftId: String, expectedStopId: String, resolvedStop: DeliveryStop) {
@@ -240,6 +392,7 @@ class RouteRepository(context: Context? = null) {
                 durationSeconds = if (current.path.size <= current.stops.size + 2 && newPath.size >= 2) newDist / 416.0 * 60.0 else current.durationSeconds
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun addDeliveryStop(stop: DeliveryStop) {
@@ -292,6 +445,7 @@ class RouteRepository(context: Context? = null) {
                 )
             }
         }
+        scheduleActiveDraftPersist()
     }
 
     fun removeDeliveryStop(stopId: String) {
@@ -319,6 +473,7 @@ class RouteRepository(context: Context? = null) {
                 durationSeconds = if (path.size >= 2) dist / 416.0 * 60.0 else 0.0
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun switchRouteMode(modeId: String) {
@@ -359,6 +514,7 @@ class RouteRepository(context: Context? = null) {
                 baseDurationSeconds = nextDuration
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun applyRoadNavigationResult(
@@ -407,6 +563,7 @@ class RouteRepository(context: Context? = null) {
                 alternativeRoutes = updatedAlternatives
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun applyOpenTrafficReport(
@@ -445,6 +602,7 @@ class RouteRepository(context: Context? = null) {
                 alternativeRoutes = updatedAlternatives
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     private fun buildOpenTrafficMergedSummary(report: OpenTrafficReport): String {
@@ -486,6 +644,7 @@ class RouteRepository(context: Context? = null) {
                 durationSeconds = if (path.size >= 2) dist / 416.0 * 60.0 else 0.0
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun beginNavigationSegment(stopId: String, stopName: String) {
@@ -517,10 +676,15 @@ class RouteRepository(context: Context? = null) {
                 trackSegments = updatedSegments,
                 activeNavigatingStopId = stopId,
                 isRecordingGps = true,
+                isAutoResumeStandby = false,
+                arrivedAnchorStopId = null,
+                arrivedAnchorLat = null,
+                arrivedAnchorLon = null,
                 isTrackCombined = false,
                 routeStartedAt = current.routeStartedAt ?: nowTime
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun pauseNavigationSegment() {
@@ -533,9 +697,37 @@ class RouteRepository(context: Context? = null) {
             current.copy(
                 trackSegments = closed,
                 activeNavigatingStopId = null,
-                isRecordingGps = false
+                isRecordingGps = false,
+                isAutoResumeStandby = false,
+                arrivedAnchorStopId = null,
+                arrivedAnchorLat = null,
+                arrivedAnchorLon = null
             )
         }
+        scheduleActiveDraftPersist()
+    }
+
+    fun autoPauseOnArrival(stopId: String, anchorLat: Double, anchorLon: Double): Boolean {
+        val nowTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date())
+        var canStandby = false
+        _activeDraft.update { current ->
+            if (current == null) return@update null
+            val closed = current.trackSegments.map { seg ->
+                if (seg.endedAt == null) seg.copy(endedAt = nowTime) else seg
+            }
+            canStandby = current.stops.any { !it.delivered }
+            current.copy(
+                trackSegments = closed,
+                activeNavigatingStopId = null,
+                isRecordingGps = false,
+                isAutoResumeStandby = canStandby,
+                arrivedAnchorStopId = if (canStandby) stopId else null,
+                arrivedAnchorLat = if (canStandby) anchorLat else null,
+                arrivedAnchorLon = if (canStandby) anchorLon else null
+            )
+        }
+        scheduleActiveDraftPersist()
+        return canStandby
     }
 
     fun markStopDelivered(stopId: String): StopCompletionUpdate {
@@ -586,6 +778,32 @@ class RouteRepository(context: Context? = null) {
                 current.actualTrack
             }
 
+            val deliveredStop = updatedStops.find { it.id == stopId }
+            val lastTrackPt = current.actualTrack.lastOrNull()
+            val anchorLat = lastTrackPt?.latitude ?: deliveredStop?.latitude
+            val anchorLon = lastTrackPt?.longitude ?: deliveredStop?.longitude
+
+            val nextStandby = when {
+                allCompleted -> false
+                shouldStop && anchorLat != null && anchorLon != null -> true
+                else -> current.isAutoResumeStandby
+            }
+            val nextAnchorId = when {
+                allCompleted -> null
+                shouldStop && anchorLat != null && anchorLon != null -> stopId
+                else -> current.arrivedAnchorStopId
+            }
+            val nextAnchorLat = when {
+                allCompleted -> null
+                shouldStop && anchorLat != null && anchorLon != null -> anchorLat
+                else -> current.arrivedAnchorLat
+            }
+            val nextAnchorLon = when {
+                allCompleted -> null
+                shouldStop && anchorLat != null && anchorLon != null -> anchorLon
+                else -> current.arrivedAnchorLon
+            }
+
             result = StopCompletionUpdate(
                 stopNowDelivered = toggledToDelivered,
                 wasActiveNavigationStop = wasActiveStop,
@@ -600,6 +818,10 @@ class RouteRepository(context: Context? = null) {
                 trackSegments = updatedSegments,
                 activeNavigatingStopId = if (shouldStop) null else current.activeNavigatingStopId,
                 isRecordingGps = if (shouldStop) false else current.isRecordingGps,
+                isAutoResumeStandby = nextStandby,
+                arrivedAnchorStopId = nextAnchorId,
+                arrivedAnchorLat = nextAnchorLat,
+                arrivedAnchorLon = nextAnchorLon,
                 isTrackCombined = allCompleted,
                 actualTrack = combinedTrack
             )
@@ -611,6 +833,7 @@ class RouteRepository(context: Context? = null) {
             upsertCompletedRouteToHistory(completedDraft)
         }
 
+        scheduleActiveDraftPersist()
         return result
     }
 
@@ -651,6 +874,7 @@ class RouteRepository(context: Context? = null) {
         _savedRoutes.update { existing ->
             listOf(saved) + existing.filterNot { it.id == historyId || it.id == draft.id }
         }
+        scheduleSavedRoutesPersist()
     }
 
     fun updateStopAddress(
@@ -677,6 +901,7 @@ class RouteRepository(context: Context? = null) {
             }
             current.copy(stops = updated)
         }
+        scheduleActiveDraftPersist()
     }
 
     fun updateStopGeocodeIfDraftMatches(draftId: String, updatedStop: DeliveryStop) {
@@ -702,6 +927,7 @@ class RouteRepository(context: Context? = null) {
             } else current.path
             current.copy(stops = updatedStops, path = updatedPath)
         }
+        scheduleActiveDraftPersist(throttledForGps = true)
     }
 
     fun setRouteTrackingState(recording: Boolean) {
@@ -719,9 +945,14 @@ class RouteRepository(context: Context? = null) {
                 isRecordingGps = recording,
                 trackSegments = closedSegments,
                 activeNavigatingStopId = if (!recording) null else current.activeNavigatingStopId,
+                isAutoResumeStandby = if (!recording) false else current.isAutoResumeStandby,
+                arrivedAnchorStopId = if (!recording) null else current.arrivedAnchorStopId,
+                arrivedAnchorLat = if (!recording) null else current.arrivedAnchorLat,
+                arrivedAnchorLon = if (!recording) null else current.arrivedAnchorLon,
                 routeStartedAt = current.routeStartedAt ?: if (recording) nowTime else null
             )
         }
+        scheduleActiveDraftPersist()
     }
 
     fun appendGpsBreadcrumb(crumb: GpsBreadcrumb) {
@@ -766,6 +997,7 @@ class RouteRepository(context: Context? = null) {
                 actualTrack = liveCombinedTrack
             )
         }
+        scheduleActiveDraftPersist(throttledForGps = true)
     }
 
     fun updateBreadcrumbRoadLimit(
@@ -822,6 +1054,7 @@ class RouteRepository(context: Context? = null) {
                 actualTrack = updatedTrack
             )
         }
+        scheduleActiveDraftPersist(throttledForGps = true)
     }
 
     fun saveActiveDraftToHistory() {
@@ -858,6 +1091,7 @@ class RouteRepository(context: Context? = null) {
             waitStops = current.waitStops
         )
         _savedRoutes.update { listOf(saved) + it }
+        scheduleSavedRoutesPersist()
     }
 
     fun loadSavedRouteIntoDraft(saved: SavedRoute) {
@@ -917,10 +1151,12 @@ class RouteRepository(context: Context? = null) {
             routeStartedAt = saved.routeStartedAt,
             speedLimitMph = saved.speedLimitMph
         )
+        scheduleActiveDraftPersist()
     }
 
     fun deleteSavedRoute(id: String) {
         _savedRoutes.update { it.filter { r -> r.id != id } }
+        scheduleSavedRoutesPersist()
     }
 
     fun updatePreferences(prefs: MapPreferences) {

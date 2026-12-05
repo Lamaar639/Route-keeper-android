@@ -199,6 +199,10 @@ data class RouteDraft(
     val isTrackCombined: Boolean = false,
     val actualTrack: List<GpsBreadcrumb> = emptyList(),
     val isRecordingGps: Boolean = false,
+    val isAutoResumeStandby: Boolean = false,
+    val arrivedAnchorStopId: String? = null,
+    val arrivedAnchorLat: Double? = null,
+    val arrivedAnchorLon: Double? = null,
     val routeStartedAt: String? = null,
     val speedLimitMph: Float = 30f,
     val manifestVerification: ManifestDropVerification? = null
@@ -273,4 +277,47 @@ data class VideoExportSettings(
     val showCockpitHud: Boolean = true,
     val showScrubBar: Boolean = true,
     val showWatermark: Boolean = true
+)
+
+@Serializable
+enum class LiveImportPhase {
+    IDLE,
+    READING_PDF,
+    DECODING_STOPS,
+    GEOCODING_PINS,
+    COMPLETED,
+    ERROR
+}
+
+@Serializable
+data class LiveImportState(
+    val isActive: Boolean = false,
+    val isPhotoImport: Boolean = false,
+    val phase: LiveImportPhase = LiveImportPhase.IDLE,
+    val sourceName: String = "",
+    val customRouteName: String? = null,
+    val pageCount: Int = 0,
+    val extractedDeparture: String? = null,
+    val stops: List<DeliveryStop> = emptyList(),
+    val verification: ManifestDropVerification? = null,
+    val latestPinnedStopId: String? = null,
+    val statusMessage: String = "",
+    val errorMessage: String? = null
+)
+
+@Serializable
+data class AppSessionState(
+    val currentRoute: String = "home",
+    val driverProgressReturnRoute: String = "route",
+    val preRouteReturnRoute: String = "import",
+    val selectedStopId: String? = null,
+    val autoSelectedStopId: String? = null,
+    val progressTargetRouteId: String? = null,
+    val manifestInputText: String = "",
+    val searchQuery: String = "",
+    val gpsStatusMessage: String? = null,
+    val isVideoExportDialogOpen: Boolean = false,
+    val videoExportTargetRouteId: String? = null,
+    val videoExportSettings: VideoExportSettings = VideoExportSettings(),
+    val liveImportState: LiveImportState? = null
 )

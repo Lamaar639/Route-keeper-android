@@ -96,6 +96,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
     implementation(libs.pdfbox.android)
+    implementation(libs.androidx.car.app)
 
     debugImplementation(libs.androidx.compose.ui.tooling)
 

@@ -281,6 +281,78 @@ class GpsTrackerService(private val context: Context) {
         }
     }
 
+    @SuppressLint("MissingPermission")
+    fun startStandbyWatch(
+        onLocationFix: (lat: Double, lon: Double, speedMps: Float, accuracyMeters: Float) -> Unit
+    ): Boolean {
+        if (!hasLocationPermission()) return false
+        stopTracking()
+        val manager = locationManager ?: return false
+
+        var prevLoc: Location? = null
+        var prevTimeMs = 0L
+
+        val listener = object : LocationListener {
+            override fun onLocationChanged(location: Location) {
+                val now = System.currentTimeMillis()
+                val dt = if (prevTimeMs > 0L) (now - prevTimeMs) / 1000.0 else 0.0
+                val prev = prevLoc
+                val speedMps = when {
+                    location.hasSpeed() && location.speed >= 0f -> location.speed
+                    prev != null && dt >= 1.0 -> {
+                        val d = RoutingService.haversineDistanceMeters(
+                            Coordinate(prev.latitude, prev.longitude),
+                            Coordinate(location.latitude, location.longitude)
+                        )
+                        (d / dt).toFloat().coerceIn(0f, 65f)
+                    }
+                    else -> 0f
+                }
+                prevLoc = location
+                prevTimeMs = now
+                val acc = if (location.hasAccuracy()) location.accuracy else 0f
+                onLocationFix(location.latitude, location.longitude, speedMps, acc)
+            }
+
+            @Deprecated("Deprecated in Java")
+            override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+            override fun onProviderEnabled(provider: String) {}
+            override fun onProviderDisabled(provider: String) {}
+        }
+
+        activeListener = listener
+        var anyRegistered = false
+        try {
+            if (manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                manager.requestLocationUpdates(
+                    LocationManager.GPS_PROVIDER,
+                    5000L,
+                    15f,
+                    listener,
+                    Looper.getMainLooper()
+                )
+                anyRegistered = true
+            }
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+        try {
+            if (manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                manager.requestLocationUpdates(
+                    LocationManager.NETWORK_PROVIDER,
+                    5000L,
+                    15f,
+                    listener,
+                    Looper.getMainLooper()
+                )
+                anyRegistered = true
+            }
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {
+        }
+        return anyRegistered
+    }
+
     fun stopTracking() {
         samplerJob?.cancel()
         samplerJob = null

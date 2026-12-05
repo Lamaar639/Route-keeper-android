@@ -211,6 +211,7 @@ fun DriverProgressScreen(
                                     tint = when {
                                         summary.isRecordingGps -> colors.dangerAccent
                                         summary.isTrackCombined -> colors.deliveredAccent
+                                        summary.isAutoResumeStandby -> colors.accent
                                         else -> colors.textMuted
                                     },
                                     modifier = Modifier.size(12.dp)
@@ -220,6 +221,7 @@ fun DriverProgressScreen(
                                     text = when {
                                         summary.isRecordingGps -> "BACKGROUND GPS RECORDING (${preferences.gpsIntervalSeconds}s)"
                                         summary.isTrackCombined -> "ALL SEGMENTS COMBINED"
+                                        summary.isAutoResumeStandby -> "AT STOP · AUTO-START ON DEPARTURE"
                                         else -> "GPS PAUSED BETWEEN STOPS"
                                     },
                                     fontSize = 11.sp,
@@ -227,6 +229,7 @@ fun DriverProgressScreen(
                                     color = when {
                                         summary.isRecordingGps -> colors.accent
                                         summary.isTrackCombined -> colors.deliveredAccent
+                                        summary.isAutoResumeStandby -> colors.accent
                                         else -> colors.textMuted
                                     }
                                 )

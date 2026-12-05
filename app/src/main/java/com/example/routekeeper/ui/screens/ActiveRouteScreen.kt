@@ -500,6 +500,7 @@ fun ActiveRouteScreen(
                                 text = when {
                                     activeDraft.isRecordingGps -> "Recording (${activeDraft.actualTrack.size})"
                                     activeDraft.isTrackCombined -> "Combined (${activeDraft.actualTrack.size})"
+                                    activeDraft.isAutoResumeStandby -> "Auto-Watch (${activeDraft.actualTrack.size})"
                                     activeDraft.actualTrack.isNotEmpty() -> "GPS Paused (${activeDraft.actualTrack.size})"
                                     else -> "Auto GPS Ready"
                                 },
