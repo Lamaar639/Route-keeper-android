@@ -26,6 +26,7 @@ import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.model.GpsBreadcrumb
 import com.example.routekeeper.data.model.VideoExportSettings
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -36,14 +37,19 @@ import java.io.FileInputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.Executors
 import kotlin.coroutines.coroutineContext
 import kotlin.math.abs
 import kotlin.math.atan2
+import kotlin.math.ceil
+import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sin
+import kotlin.math.sqrt
 
 data class ExportedVideoResult(
     val file: File,
@@ -69,6 +75,14 @@ internal data class VideoCameraPlan(
     val tileCoords: List<VideoTileCoord>
 )
 
+internal data class VideoCameraState(
+    val centerLat: Double,
+    val centerLon: Double,
+    val viewZoom: Double,
+    val tileZoom: Int,
+    val trackFraction: Float
+)
+
 internal data class VideoViewportLayout(
     val scale: Float,
     val logicalW: Float,
@@ -88,10 +102,21 @@ internal data class VideoViewportLayout(
 object RouteVideoExporter {
 
     private const val MIME_TYPE = MediaFormat.MIMETYPE_VIDEO_AVC
-    private const val FPS = 20
+    internal const val FPS = 20
     private const val I_FRAME_INTERVAL = 1
     private const val TILE_SIZE = 256.0
-    private const val MAX_VIDEO_TILES = 72
+    private const val MAX_VIDEO_TILES = 280
+    private const val FOLLOW_TARGET_ZOOM = 17.0
+    private const val INTRO_OVERVIEW_END = 0.08f
+    private const val ZOOM_IN_END = 0.18f
+    private const val ZOOM_OUT_START = 0.82f
+    private const val OUTRO_OVERVIEW_START = 0.92f
+
+    internal fun computeTotalFrameCount(durationSeconds: Int, fps: Int = FPS): Int =
+        (durationSeconds.coerceIn(5, 60) * fps).coerceIn(100, 1200)
+
+    internal fun computeFramePresentationTimeNs(frameIdx: Int, fps: Int = FPS): Long =
+        frameIdx.toLong() * 1_000_000_000L / fps.toLong()
 
     internal fun computeViewportLayout(
         width: Int,
@@ -220,69 +245,132 @@ object RouteVideoExporter {
         val overviewTileZoom = overviewZoom.roundToInt().coerceIn(8, 16)
 
         val isDynamic = cameraMode == "dynamic-follow" && track.size >= 2
-        var followZoom = if (isDynamic) {
-            max(overviewZoom + 1.35, 14.8).coerceIn(13.0, 16.0)
+        val followZoom = if (isDynamic) {
+            max(overviewZoom + 2.0, FOLLOW_TARGET_ZOOM).coerceIn(16.8, 17.4)
         } else {
             overviewZoom
         }
-        var followTileZoom = followZoom.roundToInt().coerceIn(8, 16)
+        val followTileZoom = followZoom.roundToInt().coerceIn(8, 17)
 
         val uniqueTiles = LinkedHashSet<VideoTileCoord>()
 
-        fun collectOverviewTiles(z: Int, vz: Double): List<VideoTileCoord> = computeVisibleTiles(
+        fun addTileBudgeted(tile: VideoTileCoord) {
+            if (uniqueTiles.size < MAX_VIDEO_TILES) {
+                uniqueTiles.add(tile)
+            }
+        }
+
+        // 1. Always collect overview tiles (plus zoom - 1 backup) so overview intro/outro & zooming never leave gaps
+        val overviewTiles = computeVisibleTiles(
             camCenterLat = overviewCenter.latitude,
             camCenterLon = overviewCenter.longitude,
-            viewZoom = vz,
-            tileZoom = z,
+            viewZoom = overviewZoom,
+            tileZoom = overviewTileZoom,
             logicalW = layout.logicalW,
             logicalH = layout.logicalH,
             safeCenterX = layout.safeCenterX,
             safeCenterY = layout.safeCenterY
         )
-
-        if (isDynamic) {
-            val sampleSteps = 45
-            while (true) {
-                val candidate = LinkedHashSet<VideoTileCoord>()
-                for (s in 0 until sampleSteps) {
-                    val floatIdx = (s.toDouble() / max(1, sampleSteps - 1)) * (track.size - 1)
-                    val idx = floatIdx.toInt().coerceIn(0, track.lastIndex)
-                    val nextIdx = min(idx + 1, track.lastIndex)
-                    val frac = floatIdx - idx
-                    val a = track[idx]
-                    val b = track[nextIdx]
-                    val interpLat = a.latitude + (b.latitude - a.latitude) * frac
-                    val interpLon = a.longitude + (b.longitude - a.longitude) * frac
-                    candidate.addAll(
-                        computeVisibleTiles(
-                            camCenterLat = interpLat,
-                            camCenterLon = interpLon,
-                            viewZoom = followZoom,
-                            tileZoom = followTileZoom,
-                            logicalW = layout.logicalW,
-                            logicalH = layout.logicalH,
-                            safeCenterX = layout.safeCenterX,
-                            safeCenterY = layout.safeCenterY
-                        )
-                    )
-                }
-                if (candidate.size <= MAX_VIDEO_TILES || followTileZoom <= overviewTileZoom || followTileZoom <= 10) {
-                    uniqueTiles.addAll(candidate)
-                    break
-                }
-                followZoom = (followZoom - 0.8).coerceAtLeast(overviewZoom)
-                followTileZoom = followZoom.roundToInt().coerceIn(8, 16)
-            }
-        }
-
-        // Always add overview tiles (plus ancestor zoom - 1 fallback tiles) so panning/zooming never leaves gaps
-        val overviewTiles = collectOverviewTiles(overviewTileZoom, overviewZoom)
-        uniqueTiles.addAll(overviewTiles)
-
+        overviewTiles.forEach { addTileBudgeted(it) }
         if (overviewTileZoom > 8) {
             val backupZoom = overviewTileZoom - 1
             for (t in overviewTiles) {
-                uniqueTiles.add(VideoTileCoord(z = backupZoom, x = t.x / 2, y = t.y / 2))
+                addTileBudgeted(VideoTileCoord(z = backupZoom, x = t.x / 2, y = t.y / 2))
+            }
+        }
+
+        if (isDynamic) {
+            // 2. Intermediate zoom-in / zoom-out tiles around start & end points for crisp transitions
+            val endpoints = listOf(track.first(), track.last())
+            for (z in (overviewTileZoom + 1) until followTileZoom) {
+                val maxTile = 1 shl z
+                for (pt in endpoints) {
+                    val cx = floor(OsmTileLoader.lonToWorldX(pt.longitude, z.toDouble()) / TILE_SIZE).toInt()
+                    val cy = floor(OsmTileLoader.latToWorldY(pt.latitude, z.toDouble()) / TILE_SIZE).toInt()
+                    for (dy in -1..1) {
+                        val ty = (cy + dy).coerceIn(0, maxTile - 1)
+                        for (dx in -1..1) {
+                            val wrappedX = (((cx + dx) % maxTile) + maxTile) % maxTile
+                            addTileBudgeted(VideoTileCoord(z = z, x = wrappedX, y = ty))
+                        }
+                    }
+                }
+            }
+
+            // 3. Route corridor tiles at z15 (or followTileZoom - 1) so long routes have high-detail fallback everywhere
+            val corridorZoom = min(15, followTileZoom - 1).coerceAtLeast(overviewTileZoom)
+            if (corridorZoom > overviewTileZoom) {
+                val corridorSteps = 24
+                for (s in 0 until corridorSteps) {
+                    val floatIdx = (s.toDouble() / max(1, corridorSteps - 1)) * (track.size - 1)
+                    val idx = floatIdx.toInt().coerceIn(0, track.lastIndex)
+                    val pt = track[idx]
+                    computeVisibleTiles(
+                        camCenterLat = pt.latitude,
+                        camCenterLon = pt.longitude,
+                        viewZoom = corridorZoom.toDouble(),
+                        tileZoom = corridorZoom,
+                        logicalW = layout.logicalW,
+                        logicalH = layout.logicalH,
+                        safeCenterX = layout.safeCenterX,
+                        safeCenterY = layout.safeCenterY
+                    ).forEach { addTileBudgeted(it) }
+                }
+            }
+
+            // 4. Collect zoom-17 street tiles: prioritize core 3x3 corridor around the van, then fill viewport edges
+            val sampleSteps = 72
+            val coreZ17Tiles = LinkedHashSet<VideoTileCoord>()
+            val fullZ17Tiles = LinkedHashSet<VideoTileCoord>()
+            val maxZ17Tile = 1 shl followTileZoom
+            for (s in 0 until sampleSteps) {
+                val floatIdx = (s.toDouble() / max(1, sampleSteps - 1)) * (track.size - 1)
+                val idx = floatIdx.toInt().coerceIn(0, track.lastIndex)
+                val nextIdx = min(idx + 1, track.lastIndex)
+                val frac = floatIdx - idx
+                val a = track[idx]
+                val b = track[nextIdx]
+                val interpLat = a.latitude + (b.latitude - a.latitude) * frac
+                val interpLon = a.longitude + (b.longitude - a.longitude) * frac
+
+                val cx = floor(OsmTileLoader.lonToWorldX(interpLon, followTileZoom.toDouble()) / TILE_SIZE).toInt()
+                val cy = floor(OsmTileLoader.latToWorldY(interpLat, followTileZoom.toDouble()) / TILE_SIZE).toInt()
+                for (dy in -1..1) {
+                    val ty = (cy + dy).coerceIn(0, maxZ17Tile - 1)
+                    for (dx in -1..1) {
+                        val wrappedX = (((cx + dx) % maxZ17Tile) + maxZ17Tile) % maxZ17Tile
+                        coreZ17Tiles.add(VideoTileCoord(z = followTileZoom, x = wrappedX, y = ty))
+                    }
+                }
+
+                fullZ17Tiles.addAll(
+                    computeVisibleTiles(
+                        camCenterLat = interpLat,
+                        camCenterLon = interpLon,
+                        viewZoom = followZoom,
+                        tileZoom = followTileZoom,
+                        logicalW = layout.logicalW,
+                        logicalH = layout.logicalH,
+                        safeCenterX = layout.safeCenterX,
+                        safeCenterY = layout.safeCenterY
+                    )
+                )
+            }
+
+            val remainingForCore = (MAX_VIDEO_TILES - uniqueTiles.size).coerceAtLeast(0)
+            if (coreZ17Tiles.size <= remainingForCore) {
+                coreZ17Tiles.forEach { addTileBudgeted(it) }
+            } else if (remainingForCore > 0) {
+                val coreList = coreZ17Tiles.toList()
+                val stride = coreList.size.toDouble() / remainingForCore.toDouble()
+                for (i in 0 until remainingForCore) {
+                    val pick = (i * stride).toInt().coerceIn(0, coreList.lastIndex)
+                    addTileBudgeted(coreList[pick])
+                }
+            }
+            for (tile in fullZ17Tiles) {
+                if (uniqueTiles.size >= MAX_VIDEO_TILES) break
+                uniqueTiles.add(tile)
             }
         }
 
@@ -294,6 +382,209 @@ object RouteVideoExporter {
             followTileZoom = followTileZoom,
             tileCoords = uniqueTiles.toList()
         )
+    }
+
+    internal fun computeVideoCameraState(
+        progress: Float,
+        cameraMode: String,
+        cameraPlan: VideoCameraPlan,
+        track: List<GpsBreadcrumb>
+    ): VideoCameraState {
+        val p = progress.coerceIn(0f, 1f)
+        val isDynamic = cameraMode == "dynamic-follow" && track.size >= 2
+        if (!isDynamic) {
+            return VideoCameraState(
+                centerLat = cameraPlan.overviewCenter.latitude,
+                centerLon = cameraPlan.overviewCenter.longitude,
+                viewZoom = cameraPlan.overviewZoom,
+                tileZoom = cameraPlan.overviewTileZoom,
+                trackFraction = p
+            )
+        }
+
+        val trackFraction = when {
+            p <= ZOOM_IN_END -> 0f
+            p >= ZOOM_OUT_START -> 1f
+            else -> ((p - ZOOM_IN_END) / (ZOOM_OUT_START - ZOOM_IN_END)).coerceIn(0f, 1f)
+        }
+
+        val totalPts = track.size
+        val floatIdx = trackFraction * (totalPts - 1)
+        val curIdx = floatIdx.toInt().coerceIn(0, totalPts - 1)
+        val nextIdx = min(curIdx + 1, totalPts - 1)
+        val frac = floatIdx - curIdx
+        val a = track[curIdx]
+        val b = track[nextIdx]
+        val curLat = a.latitude + (b.latitude - a.latitude) * frac
+        val curLon = a.longitude + (b.longitude - a.longitude) * frac
+
+        return when {
+            p <= INTRO_OVERVIEW_END -> VideoCameraState(
+                centerLat = cameraPlan.overviewCenter.latitude,
+                centerLon = cameraPlan.overviewCenter.longitude,
+                viewZoom = cameraPlan.overviewZoom,
+                tileZoom = cameraPlan.overviewTileZoom,
+                trackFraction = 0f
+            )
+            p < ZOOM_IN_END -> {
+                val u = ((p - INTRO_OVERVIEW_END) / (ZOOM_IN_END - INTRO_OVERVIEW_END)).coerceIn(0f, 1f)
+                val (lat, lon, zoom) = interpolateZoomAndPan(
+                    overviewCenter = cameraPlan.overviewCenter,
+                    overviewZoom = cameraPlan.overviewZoom,
+                    targetLat = track.first().latitude,
+                    targetLon = track.first().longitude,
+                    targetZoom = cameraPlan.followZoom,
+                    zoomProgress = u
+                )
+                VideoCameraState(
+                    centerLat = lat,
+                    centerLon = lon,
+                    viewZoom = zoom,
+                    tileZoom = zoom.roundToInt().coerceIn(8, 17),
+                    trackFraction = 0f
+                )
+            }
+            p <= ZOOM_OUT_START -> VideoCameraState(
+                centerLat = curLat,
+                centerLon = curLon,
+                viewZoom = cameraPlan.followZoom,
+                tileZoom = cameraPlan.followTileZoom,
+                trackFraction = trackFraction
+            )
+            p < OUTRO_OVERVIEW_START -> {
+                val u = 1f - ((p - ZOOM_OUT_START) / (OUTRO_OVERVIEW_START - ZOOM_OUT_START)).coerceIn(0f, 1f)
+                val (lat, lon, zoom) = interpolateZoomAndPan(
+                    overviewCenter = cameraPlan.overviewCenter,
+                    overviewZoom = cameraPlan.overviewZoom,
+                    targetLat = track.last().latitude,
+                    targetLon = track.last().longitude,
+                    targetZoom = cameraPlan.followZoom,
+                    zoomProgress = u
+                )
+                VideoCameraState(
+                    centerLat = lat,
+                    centerLon = lon,
+                    viewZoom = zoom,
+                    tileZoom = zoom.roundToInt().coerceIn(8, 17),
+                    trackFraction = 1f
+                )
+            }
+            else -> VideoCameraState(
+                centerLat = cameraPlan.overviewCenter.latitude,
+                centerLon = cameraPlan.overviewCenter.longitude,
+                viewZoom = cameraPlan.overviewZoom,
+                tileZoom = cameraPlan.overviewTileZoom,
+                trackFraction = 1f
+            )
+        }
+    }
+
+    private fun interpolateZoomAndPan(
+        overviewCenter: Coordinate,
+        overviewZoom: Double,
+        targetLat: Double,
+        targetLon: Double,
+        targetZoom: Double,
+        zoomProgress: Float
+    ): Triple<Double, Double, Double> {
+        val t = zoomProgress.coerceIn(0f, 1f).toDouble()
+        val eased = t * t * (3.0 - 2.0 * t)
+        val z = overviewZoom + (targetZoom - overviewZoom) * eased
+        val dzTotal = targetZoom - overviewZoom
+        val panT = if (dzTotal > 0.05) {
+            val num = 1.0 - 2.0.pow(-(z - overviewZoom))
+            val den = 1.0 - 2.0.pow(-dzTotal)
+            (num / den).coerceIn(0.0, 1.0)
+        } else {
+            eased
+        }
+        val lat = overviewCenter.latitude + (targetLat - overviewCenter.latitude) * panT
+        val lon = overviewCenter.longitude + (targetLon - overviewCenter.longitude) * panT
+        return Triple(lat, lon, z)
+    }
+
+    internal fun buildPlannedSimulationTrack(
+        baseCoords: List<Coordinate>,
+        speedLimitMph: Float
+    ): List<GpsBreadcrumb> {
+        if (baseCoords.isEmpty()) return emptyList()
+        if (baseCoords.size == 1) {
+            val c = baseCoords.first()
+            return listOf(
+                GpsBreadcrumb(
+                    id = "sim-0",
+                    timestampMs = 0L,
+                    timeLabel = "09:00:00",
+                    latitude = c.latitude,
+                    longitude = c.longitude,
+                    speedMps = 8.94f,
+                    speedMph = 20f,
+                    speedKmh = 32.2f,
+                    speedLimitMph = speedLimitMph,
+                    isSpeeding = false
+                )
+            )
+        }
+
+        val segLengths = DoubleArray(baseCoords.size - 1)
+        var totalMeters = 0.0
+        for (i in 0 until baseCoords.lastIndex) {
+            val d = haversineMeters(baseCoords[i], baseCoords[i + 1])
+            segLengths[i] = d
+            totalMeters += d
+        }
+
+        val stepMeters = max(25.0, totalMeters / 320.0)
+        val resampled = ArrayList<Coordinate>(baseCoords.size * 2)
+        resampled.add(baseCoords.first())
+        for (i in 0 until baseCoords.lastIndex) {
+            val a = baseCoords[i]
+            val b = baseCoords[i + 1]
+            val d = segLengths[i]
+            val subSteps = if (d > stepMeters) ceil(d / stepMeters).toInt().coerceAtLeast(1) else 1
+            for (s in 1..subSteps) {
+                val f = s.toDouble() / subSteps.toDouble()
+                resampled.add(
+                    Coordinate(
+                        latitude = a.latitude + (b.latitude - a.latitude) * f,
+                        longitude = a.longitude + (b.longitude - a.longitude) * f
+                    )
+                )
+            }
+        }
+
+        var cumDist = 0.0
+        return resampled.mapIndexed { idx, c ->
+            if (idx > 0) cumDist += haversineMeters(resampled[idx - 1], c)
+            val elapsedSec = (cumDist / 8.94).roundToInt()
+            val hrs = 9 + (elapsedSec / 3600)
+            val mins = (elapsedSec % 3600) / 60
+            val secs = elapsedSec % 60
+            GpsBreadcrumb(
+                id = "sim-$idx",
+                timestampMs = elapsedSec * 1000L,
+                timeLabel = String.format(Locale.US, "%02d:%02d:%02d", hrs % 24, mins, secs),
+                latitude = c.latitude,
+                longitude = c.longitude,
+                speedMps = 8.94f,
+                speedMph = 20f,
+                speedKmh = 32.2f,
+                speedLimitMph = speedLimitMph,
+                isSpeeding = false
+            )
+        }
+    }
+
+    private fun haversineMeters(a: Coordinate, b: Coordinate): Double {
+        val r = 6_371_000.0
+        val dLat = Math.toRadians(b.latitude - a.latitude)
+        val dLon = Math.toRadians(b.longitude - a.longitude)
+        val lat1 = Math.toRadians(a.latitude)
+        val lat2 = Math.toRadians(b.latitude)
+        val sinLat = sin(dLat / 2.0)
+        val sinLon = sin(dLon / 2.0)
+        val h = sinLat * sinLat + cos(lat1) * cos(lat2) * sinLon * sinLon
+        return 2.0 * r * atan2(sqrt(h), sqrt(max(0.0, 1.0 - h)))
     }
 
     suspend fun exportRouteVideo(
@@ -343,7 +634,7 @@ object RouteVideoExporter {
         val filename = "${safeName}_${suffix}_$stamp.mp4"
         val outFile = File(exportsDir, filename)
 
-        val totalFrames = (settings.durationSeconds * FPS).coerceIn(100, 1200)
+        val totalFrames = computeTotalFrameCount(settings.durationSeconds)
 
         // Build coordinate bounds covering depots, stops, planned path, and actual GPS track
         val allPoints = mutableListOf<Coordinate>()
@@ -370,20 +661,7 @@ object RouteVideoExporter {
                     endStop?.let { if (it.latitude != null && it.longitude != null) add(Coordinate(it.latitude, it.longitude)) }
                 }
             }
-            baseCoords.mapIndexed { idx, c ->
-                GpsBreadcrumb(
-                    id = "sim-$idx",
-                    timestampMs = idx * 5000L,
-                    timeLabel = "Stop ${idx + 1}",
-                    latitude = c.latitude,
-                    longitude = c.longitude,
-                    speedMps = 8.9f,
-                    speedMph = 20f,
-                    speedKmh = 32.2f,
-                    speedLimitMph = speedLimitMph,
-                    isSpeeding = false
-                )
-            }
+            buildPlannedSimulationTrack(baseCoords = baseCoords, speedLimitMph = speedLimitMph)
         }
 
         val layout = computeViewportLayout(width, height, settings)
@@ -406,111 +684,132 @@ object RouteVideoExporter {
         val maxSpeedRecorded = if (actualTrack.isNotEmpty()) actualTrack.maxOf { it.speedMph } else 0f
         val speedingCount = actualTrack.count { it.isSpeeding || it.speedMph > it.speedLimitMph }
 
-        var codec: MediaCodec? = null
-        var muxer: MediaMuxer? = null
-        var inputSurface: android.view.Surface? = null
-        var muxerStarted = false
-        var trackIndex = -1
+        val encoderDispatcher = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "RouteVideoEncoder").apply { isDaemon = true }
+        }.asCoroutineDispatcher()
 
         try {
-            val format = MediaFormat.createVideoFormat(MIME_TYPE, width, height).apply {
-                setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
-                setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
-                setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
-                setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL)
-            }
+            withContext(encoderDispatcher) {
+                var codec: MediaCodec? = null
+                var muxer: MediaMuxer? = null
+                var inputSurface: android.view.Surface? = null
+                var blitter: EglSurfaceBlitter? = null
+                var frameBitmap: Bitmap? = null
+                var muxerStarted = false
+                var trackIndex = -1
 
-            codec = MediaCodec.createEncoderByType(MIME_TYPE)
-            codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-            inputSurface = codec.createInputSurface()
-            codec.start()
-
-            muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
-            val bufferInfo = MediaCodec.BufferInfo()
-
-            val painter = VideoFramePainter(
-                layout = layout,
-                routeName = routeName,
-                stops = stops,
-                startStop = startStop,
-                endStop = endStop,
-                plannedPath = plannedPath,
-                track = trackBreadcrumbs,
-                useActual = useActual,
-                speedLimitMph = speedLimitMph,
-                useKmh = useKmh,
-                settings = settings,
-                cameraPlan = cameraPlan,
-                tileCache = loadedTiles
-            )
-
-            for (frameIdx in 0 until totalFrames) {
-                coroutineContext.ensureActive()
-
-                val progress = frameIdx.toFloat() / max(1, totalFrames - 1)
-                val canvas = inputSurface.lockCanvas(null)
                 try {
-                    painter.drawFrame(canvas, progress)
-                } finally {
-                    inputSurface.unlockCanvasAndPost(canvas)
-                }
-
-                // Drain encoded frames
-                drainEncoder(codec, muxer, bufferInfo, endOfStream = false, trackIndexRef = { trackIndex }, onTrackAdded = { idx ->
-                    trackIndex = idx
-                    muxer.start()
-                    muxerStarted = true
-                }, isMuxerStarted = { muxerStarted })
-
-                if (frameIdx % 10 == 0 || frameIdx == totalFrames - 1) {
-                    val pct = 0.20f + (progress * 0.76f)
-                    val stage = when {
-                        useActual && progress < 0.3f -> "Rendering OSM street tiles & GPS track (${(progress * 100).toInt()}%)..."
-                        useActual -> "Embedding speed telemetry & map overlays (${(progress * 100).toInt()}%)..."
-                        else -> "Rendering planned route over OSM map (${(progress * 100).toInt()}%)..."
+                    val format = MediaFormat.createVideoFormat(MIME_TYPE, width, height).apply {
+                        setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+                        setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
+                        setInteger(MediaFormat.KEY_FRAME_RATE, FPS)
+                        setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, I_FRAME_INTERVAL)
                     }
-                    onProgress(pct, stage)
+
+                    codec = MediaCodec.createEncoderByType(MIME_TYPE)
+                    codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    inputSurface = codec.createInputSurface()
+                    codec.start()
+
+                    blitter = EglSurfaceBlitter(inputSurface = inputSurface, width = width, height = height)
+                    frameBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                    val frameCanvas = Canvas(frameBitmap)
+
+                    muxer = MediaMuxer(outFile.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
+                    val bufferInfo = MediaCodec.BufferInfo()
+
+                    val painter = VideoFramePainter(
+                        layout = layout,
+                        routeName = routeName,
+                        stops = stops,
+                        startStop = startStop,
+                        endStop = endStop,
+                        plannedPath = plannedPath,
+                        track = trackBreadcrumbs,
+                        useActual = useActual,
+                        speedLimitMph = speedLimitMph,
+                        useKmh = useKmh,
+                        settings = settings,
+                        cameraPlan = cameraPlan,
+                        tileCache = loadedTiles
+                    )
+
+                    for (frameIdx in 0..totalFrames) {
+                        coroutineContext.ensureActive()
+
+                        val progress = frameIdx.toFloat() / totalFrames.toFloat()
+                        painter.drawFrame(frameCanvas, progress)
+                        val ptsNs = computeFramePresentationTimeNs(frameIdx)
+                        blitter.submitFrame(frameBitmap, ptsNs)
+
+                        // Drain encoded frames
+                        drainEncoder(codec, muxer, bufferInfo, endOfStream = false, trackIndexRef = { trackIndex }, onTrackAdded = { idx ->
+                            trackIndex = idx
+                            muxer.start()
+                            muxerStarted = true
+                        }, isMuxerStarted = { muxerStarted })
+
+                        if (frameIdx % 10 == 0 || frameIdx == totalFrames) {
+                            val pct = 0.20f + (progress * 0.76f)
+                            val stage = when {
+                                useActual && progress < 0.3f -> "Rendering OSM street tiles & GPS track (${(progress * 100).toInt()}%)..."
+                                useActual -> "Embedding speed telemetry & map overlays (${(progress * 100).toInt()}%)..."
+                                else -> "Rendering planned route over OSM map (${(progress * 100).toInt()}%)..."
+                            }
+                            onProgress(pct, stage)
+                        }
+                    }
+
+                    codec.signalEndOfInputStream()
+                    onProgress(0.97f, "Finalizing MP4 video container...")
+                    drainEncoder(codec, muxer, bufferInfo, endOfStream = true, trackIndexRef = { trackIndex }, onTrackAdded = { idx ->
+                        trackIndex = idx
+                        muxer.start()
+                        muxerStarted = true
+                    }, isMuxerStarted = { muxerStarted })
+                } catch (t: Throwable) {
+                    outFile.delete()
+                    throw t
+                } finally {
+                    try {
+                        blitter?.release()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        frameBitmap?.recycle()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        codec?.stop()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        codec?.release()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        inputSurface?.release()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        if (muxerStarted) muxer?.stop()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        muxer?.release()
+                    } catch (_: Exception) {
+                    }
                 }
             }
-
-            codec.signalEndOfInputStream()
-            onProgress(0.97f, "Finalizing MP4 video container...")
-            drainEncoder(codec, muxer, bufferInfo, endOfStream = true, trackIndexRef = { trackIndex }, onTrackAdded = { idx ->
-                trackIndex = idx
-                muxer.start()
-                muxerStarted = true
-            }, isMuxerStarted = { muxerStarted })
-        } catch (t: Throwable) {
-            outFile.delete()
-            throw t
         } finally {
-            try {
-                codec?.stop()
-            } catch (_: Exception) {
-            }
-            try {
-                codec?.release()
-            } catch (_: Exception) {
-            }
-            try {
-                inputSurface?.release()
-            } catch (_: Exception) {
-            }
-            try {
-                if (muxerStarted) muxer?.stop()
-            } catch (_: Exception) {
-            }
-            try {
-                muxer?.release()
-            } catch (_: Exception) {
-            }
+            runCatching { encoderDispatcher.close() }
         }
 
         onProgress(1f, "Video ready for incident review & sharing.")
         ExportedVideoResult(
             file = outFile,
             filename = filename,
-            durationSeconds = settings.durationSeconds,
+            durationSeconds = settings.durationSeconds.coerceIn(5, 60),
             sampleCount = actualTrack.size,
             maxSpeedMph = maxSpeedRecorded,
             speedingCount = speedingCount
@@ -528,7 +827,7 @@ object RouteVideoExporter {
         var completed = 0
 
         onProgress(0.03f, "Loading street map tiles (0/$total)...")
-        for (batch in coords.chunked(6)) {
+        for (batch in coords.chunked(10)) {
             coroutineContext.ensureActive()
             val loadedBatch = coroutineScope {
                 batch.map { tile ->
@@ -794,9 +1093,17 @@ private class VideoFramePainter(
             gy += step
         }
 
-        // Interpolate current index along track
+        // Compute camera state (Overview -> Zoom-in to ~17 -> Van Follow -> Zoom-out back to Overview)
+        val camState = RouteVideoExporter.computeVideoCameraState(
+            progress = progress,
+            cameraMode = settings.cameraMode,
+            cameraPlan = cameraPlan,
+            track = track
+        )
+
+        // Interpolate current index along track using camera's travel progress
         val totalPts = track.size
-        val floatIdx = if (totalPts > 1) progress * (totalPts - 1) else 0f
+        val floatIdx = if (totalPts > 1) camState.trackFraction * (totalPts - 1) else 0f
         val curIdx = floatIdx.toInt().coerceIn(0, max(0, totalPts - 1))
         val nextIdx = min(curIdx + 1, max(0, totalPts - 1))
         val frac = floatIdx - curIdx
@@ -818,12 +1125,10 @@ private class VideoFramePainter(
 
         val curSpeedKmh = curSpeedMph * 1.60934f
 
-        // Web Mercator camera (overview vs dynamic-follow) matching OSM tile projection 1:1
-        val isDynamic = settings.cameraMode == "dynamic-follow" && totalPts >= 2
-        val camCenterLat = if (isDynamic) curLat else cameraPlan.overviewCenter.latitude
-        val camCenterLon = if (isDynamic) curLon else cameraPlan.overviewCenter.longitude
-        val viewZoom = if (isDynamic) cameraPlan.followZoom else cameraPlan.overviewZoom
-        val tileZoom = if (isDynamic) cameraPlan.followTileZoom else cameraPlan.overviewTileZoom
+        val camCenterLat = camState.centerLat
+        val camCenterLon = camState.centerLon
+        val viewZoom = camState.viewZoom
+        val tileZoom = camState.tileZoom
 
         val zoomFactor = 2.0.pow(viewZoom - tileZoom.toDouble())
         val camWorldX = OsmTileLoader.lonToWorldX(camCenterLon, tileZoom.toDouble())
@@ -953,6 +1258,12 @@ private class VideoFramePainter(
             val headingRad = if (nextCrumb != null && curIdx != nextIdx) {
                 val (nx, ny) = toScreen(nextCrumb.latitude, nextCrumb.longitude)
                 atan2((ny - vy).toDouble(), (nx - vx).toDouble())
+            } else if (totalPts >= 2) {
+                val prev = track[totalPts - 2]
+                val endPt = track[totalPts - 1]
+                val (px, py) = toScreen(prev.latitude, prev.longitude)
+                val (ex, ey) = toScreen(endPt.latitude, endPt.longitude)
+                atan2((ey - py).toDouble(), (ex - px).toDouble())
             } else 0.0
 
             canvas.save()
@@ -1156,7 +1467,7 @@ private class VideoFramePainter(
         y: Int,
         targetRect: RectF
     ): Boolean {
-        for (delta in 1..6) {
+        for (delta in 1..9) {
             val az = z - delta
             if (az < 0) break
             val ax = x shr delta

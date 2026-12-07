@@ -4,7 +4,6 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -17,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
@@ -26,11 +26,8 @@ import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -42,14 +39,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.routekeeper.data.model.SavedRoute
 import com.example.routekeeper.data.service.RoutingService
+import com.example.routekeeper.ui.components.UniformCard
+import com.example.routekeeper.ui.components.UniformHeroTopBand
+import com.example.routekeeper.ui.components.UniformStatusPill
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.viewmodel.RouteViewModel
 import kotlin.math.roundToInt
@@ -68,6 +69,8 @@ fun HistoryScreen(
     pendingDeleteRoute?.let { routeToDelete ->
         AlertDialog(
             onDismissRequest = { pendingDeleteRoute = null },
+            shape = RoundedCornerShape(24.dp),
+            containerColor = colors.cardSurface,
             title = {
                 Text(
                     text = "Delete Saved Route?",
@@ -88,6 +91,7 @@ fun HistoryScreen(
                         viewModel.deleteSavedRoute(routeToDelete.id)
                         pendingDeleteRoute = null
                     },
+                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = colors.dangerAccent,
                         contentColor = Color.White
@@ -97,128 +101,128 @@ fun HistoryScreen(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingDeleteRoute = null }) {
-                    Text("Cancel", color = colors.textMuted)
+                TextButton(
+                    onClick = { pendingDeleteRoute = null },
+                    shape = CircleShape
+                ) {
+                    Text("Cancel", color = colors.textMuted, fontWeight = FontWeight.SemiBold)
                 }
             }
         )
     }
 
-    LazyColumn(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .testTag("history_screen_scroll"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+            .background(colors.canvasBg)
     ) {
-        item {
-            Text(
-                text = "Past Delivery Routes",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = colors.brandPrimary
-            )
-            Text(
-                text = "Completed manifests, GPS route telemetry, and driver progress logs.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textMuted
-            )
-        }
+        UniformHeroTopBand(
+            title = "Route History",
+            subtitle = "${savedRoutes.size} saved route(s) · Manifests & GPS logs"
+        )
 
-        if (savedRoutes.isEmpty()) {
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                    border = BorderStroke(1.dp, colors.borderSubtle)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("history_screen_scroll"),
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 52.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            if (savedRoutes.isEmpty()) {
+                item {
+                    UniformCard(
+                        cornerRadius = 18.dp,
+                        contentPadding = PaddingValues(28.dp)
                     ) {
-                        Icon(imageVector = Icons.Default.History, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(36.dp))
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Text(
-                            text = "No saved routes yet",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
-                        )
-                        Text(
-                            text = "When you complete or save an active route, it will appear here.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textMuted
-                        )
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = null,
+                                tint = colors.textMuted,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Text(
+                                text = "No saved routes yet",
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "When you complete or save an active route, it will appear here for review or video export.",
+                                fontSize = 13.sp,
+                                color = colors.textMuted,
+                                textAlign = TextAlign.Center
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        items(savedRoutes, key = { it.id }) { route ->
-            val deliveredCount = route.stops.count { it.delivered }
-            val gpsCount = route.actualTrack.size
-            val maxSpeedMph = if (route.actualTrack.isNotEmpty()) route.actualTrack.maxOf { it.speedMph } else 0f
-            val peakLabel = if (preferences.useKmh) "${(maxSpeedMph * 1.60934f).roundToInt()} km/h" else "${maxSpeedMph.roundToInt()} mph"
+            items(savedRoutes, key = { it.id }) { route ->
+                val deliveredCount = route.stops.count { it.delivered }
+                val gpsCount = route.actualTrack.size
+                val maxSpeedMph = if (route.actualTrack.isNotEmpty()) route.actualTrack.maxOf { it.speedMph } else 0f
+                val peakLabel = if (preferences.useKmh) "${(maxSpeedMph * 1.60934f).roundToInt()} km/h" else "${maxSpeedMph.roundToInt()} mph"
 
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSelectRoute(route) }
-                    .testTag("saved_route_card_${route.id}"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(1.dp, colors.borderSubtle)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
+                UniformCard(
+                    modifier = Modifier
+                        .clickable { onSelectRoute(route) }
+                        .testTag("saved_route_card_${route.id}"),
+                    cornerRadius = 18.dp,
+                    contentPadding = PaddingValues(16.dp)
+                ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.Top
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = route.name,
-                                style = MaterialTheme.typography.titleMedium,
+                                fontSize = 16.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            Spacer(modifier = Modifier.height(2.dp))
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = "${route.stops.size} Stops ($deliveredCount Delivered) · ${RoutingService.formatDistance(route.distanceMeters)}",
-                                style = MaterialTheme.typography.bodyMedium,
                                 color = colors.textMuted,
                                 fontSize = 12.sp
                             )
+                            Spacer(modifier = Modifier.height(3.dp))
                             Text(
                                 text = "Saved on ${route.savedAt}" + if (gpsCount > 0) " · $gpsCount GPS pts (Peak $peakLabel)" else "",
-                                style = MaterialTheme.typography.labelSmall,
+                                fontSize = 11.sp,
+                                fontWeight = if (gpsCount > 0) FontWeight.SemiBold else FontWeight.Normal,
                                 color = if (gpsCount > 0) colors.deliveredAccent else colors.textMuted
                             )
                         }
 
                         Row(verticalAlignment = Alignment.CenterVertically) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(colors.accentContainer)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = "${route.stops.size} Stops",
-                                    color = colors.onAccentContainer,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp
-                                )
-                            }
-
+                            UniformStatusPill(
+                                text = "${route.stops.size} Stops",
+                                containerColor = colors.accentContainer,
+                                contentColor = colors.onAccentContainer
+                            )
                             IconButton(
                                 onClick = { pendingDeleteRoute = route },
                                 modifier = Modifier
                                     .size(48.dp)
                                     .testTag("delete_saved_route_${route.id}")
                             ) {
-                                Icon(imageVector = Icons.Default.Delete, contentDescription = "Delete", tint = colors.textMuted, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = "Delete",
+                                    tint = colors.textMuted,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
@@ -233,9 +237,9 @@ fun HistoryScreen(
                             onClick = { onNavigateToDriverProgress(route) },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .height(46.dp)
                                 .testTag("history_driver_progress_${route.id}"),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = CircleShape,
                             border = BorderStroke(1.dp, colors.brandPrimary)
                         ) {
                             Icon(imageVector = Icons.Default.Speed, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(16.dp))
@@ -247,9 +251,9 @@ fun HistoryScreen(
                             onClick = { onSelectRoute(route) },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(48.dp)
+                                .height(46.dp)
                                 .testTag("history_load_route_${route.id}"),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.brandPrimary,
                                 contentColor = colors.onBrandPrimary

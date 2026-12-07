@@ -30,6 +30,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
@@ -338,28 +339,44 @@ fun RouteKeeperApp(
             snackbarHost = { SnackbarHost(snackbarHostState) },
             bottomBar = {
                 if (showBottomBar) {
-                    NavigationBar(
-                        containerColor = colors.cardSurface,
-                        modifier = Modifier.testTag("main_bottom_nav_bar")
-                    ) {
-                        navBarItems.forEach { screen ->
-                            NavigationBarItem(
-                                selected = currentScreen.route == screen.route,
-                                onClick = { currentScreen = screen },
-                                icon = {
-                                    screen.icon?.let {
-                                        Icon(imageVector = it, contentDescription = screen.title)
-                                    }
-                                },
-                                label = { Text(screen.title, fontSize = 11.sp) },
-                                colors = NavigationBarItemDefaults.colors(
-                                    selectedIconColor = colors.onAccent,
-                                    selectedTextColor = colors.brandPrimary,
-                                    indicatorColor = colors.accent,
-                                    unselectedIconColor = colors.textMuted,
-                                    unselectedTextColor = colors.textMuted
+                    Column {
+                        HorizontalDivider(color = colors.borderSubtle, thickness = 1.dp)
+                        NavigationBar(
+                            containerColor = colors.cardSurface,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier.testTag("main_bottom_nav_bar")
+                        ) {
+                            navBarItems.forEach { screen ->
+                                val selected = currentScreen.route == screen.route
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { currentScreen = screen },
+                                    icon = {
+                                        screen.icon?.let {
+                                            Icon(
+                                                imageVector = it,
+                                                contentDescription = screen.title,
+                                                modifier = Modifier.size(21.dp)
+                                            )
+                                        }
+                                    },
+                                    label = {
+                                        Text(
+                                            text = screen.title,
+                                            fontSize = 11.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = colors.onAccent,
+                                        selectedTextColor = colors.brandPrimary,
+                                        indicatorColor = colors.accent,
+                                        unselectedIconColor = colors.textMuted,
+                                        unselectedTextColor = colors.textMuted
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -381,7 +398,13 @@ fun RouteKeeperApp(
                         viewModel = viewModel,
                         onNavigateToRoute = { currentScreen = Screen.ActiveRoute },
                         onNavigateToImport = { currentScreen = Screen.Import },
-                        onNavigateToHistory = { currentScreen = Screen.History }
+                        onNavigateToHistory = { currentScreen = Screen.History },
+                        onSaveRoute = {
+                            viewModel.saveDraftToHistory()
+                            scope.launch {
+                                snackbarHostState.showSnackbar("Route saved to delivery history!")
+                            }
+                        }
                     )
                     Screen.ActiveRoute -> ActiveRouteScreen(
                         viewModel = viewModel,

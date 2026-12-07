@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -37,24 +38,18 @@ import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
-import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Phone
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.StickyNote2
 import androidx.compose.material.icons.filled.UnfoldLess
 import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -66,7 +61,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -77,19 +71,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.service.DeliveryParser
 import com.example.routekeeper.ui.components.AddDeliveryDialog
+import com.example.routekeeper.ui.components.UniformCard
+import com.example.routekeeper.ui.components.UniformHeroTopBand
+import com.example.routekeeper.ui.components.UniformSectionHeader
+import com.example.routekeeper.ui.components.UniformStatusPill
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.theme.RouteThemePalette
 import com.example.routekeeper.ui.viewmodel.RouteViewModel
@@ -143,238 +139,118 @@ fun ImportScreen(
                 .widthIn(max = 640.dp)
                 .align(Alignment.TopCenter)
         ) {
+            UniformHeroTopBand(
+                title = "Import Manifest",
+                subtitle = "Upload PDF sheet, scan route photos, or paste notes",
+                trailingActions = {
+                    UniformStatusPill(
+                        text = "Step 1 of 2",
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
+                    )
+                },
+                bottomContent = {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Button(
+                            onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("pick_pdf_manifest_button"),
+                            shape = CircleShape,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PictureAsPdf,
+                                contentDescription = null,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = if (isImportingPdf) "Reading PDF..." else "Choose PDF",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+
+                        OutlinedButton(
+                            onClick = { viewModel.openCameraCaptureDialog() },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("pick_camera_manifest_button"),
+                            shape = CircleShape,
+                            border = BorderStroke(1.4.dp, colors.onHeroPrimary.copy(alpha = 0.6f)),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = colors.onHeroPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoCamera,
+                                contentDescription = null,
+                                tint = colors.accent,
+                                modifier = Modifier.size(17.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "Camera Scan",
+                                fontSize = 13.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            )
+
             LazyColumn(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .testTag("import_screen_scroll"),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 24.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // Header with step indicator
+                // Compact Manual Stop Entry Row
                 item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Import Manifest",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.brandPrimary
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = "Load a PDF route sheet or paste stop notes",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textMuted
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Surface(
-                            shape = RoundedCornerShape(20.dp),
-                            color = colors.accentContainer,
-                            border = BorderStroke(1.dp, colors.brandPrimary.copy(alpha = 0.2f))
-                        ) {
-                            Text(
-                                text = "Step 1 of 2",
-                                color = colors.onAccentContainer,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
-                        }
-                    }
-                }
-
-                // Hero PDF Upload Card + Direct Share hint unified cleanly
-                item {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(18.dp),
-                        border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.28f)),
-                        shadowElevation = 2.dp
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(
-                                    Brush.linearGradient(
-                                        colors = listOf(colors.heroCardBg, colors.heroCardContainer)
-                                    )
-                                )
-                        ) {
-                            Column(
-                                modifier = Modifier.padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .size(50.dp)
-                                            .clip(RoundedCornerShape(14.dp))
-                                            .background(colors.accent.copy(alpha = 0.16f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PictureAsPdf,
-                                            contentDescription = null,
-                                            tint = colors.accent,
-                                            modifier = Modifier.size(26.dp)
-                                        )
-                                    }
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = "PDF & Camera Route Sheet",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold,
-                                            color = colors.onHeroPrimary
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = "Automatically pairs names, addresses, phones & slots from PDFs or route photos",
-                                            fontSize = 12.5.sp,
-                                            lineHeight = 17.sp,
-                                            color = colors.onHeroMuted
-                                        )
-                                    }
-                                }
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    Button(
-                                        onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 50.dp)
-                                            .testTag("pick_pdf_manifest_button"),
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(
-                                            containerColor = colors.accent,
-                                            contentColor = colors.onAccent
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.UploadFile,
-                                            contentDescription = null,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = if (isImportingPdf) "Reading PDF..." else "Choose PDF File",
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                    }
-
-                                    OutlinedButton(
-                                        onClick = { viewModel.openCameraCaptureDialog() },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 50.dp)
-                                            .testTag("pick_camera_manifest_button"),
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.2.dp, colors.accent.copy(alpha = 0.75f)),
-                                        colors = ButtonDefaults.outlinedButtonColors(
-                                            containerColor = colors.heroCardBg.copy(alpha = 0.55f),
-                                            contentColor = colors.onHeroPrimary
-                                        ),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.PhotoCamera,
-                                            contentDescription = null,
-                                            tint = colors.accent,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(6.dp))
-                                        Text(
-                                            text = "Camera Scan",
-                                            fontSize = 13.5.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1
-                                        )
-                                    }
-                                }
-                            }
-
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .background(colors.heroCardBg.copy(alpha = 0.45f))
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Share,
-                                    contentDescription = null,
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "Direct Share: Open a PDF in WhatsApp, Gmail, or Drive → Share → RouteKeeper",
-                                    fontSize = 11.5.sp,
-                                    lineHeight = 15.sp,
-                                    color = colors.onHeroMuted,
-                                    fontWeight = FontWeight.Medium
-                                )
-                            }
-                        }
-                    }
-                }
-
-                // Alternative Manual Route Builder (No Manifest Required)
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                        border = BorderStroke(1.dp, colors.brandPrimary.copy(alpha = 0.25f))
-                    ) {
+                    UniformCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                                 Text(
-                                    text = "BUILD ROUTE WITHOUT MANIFEST",
-                                    fontSize = 10.5.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = colors.brandPrimary,
-                                    letterSpacing = 0.6.sp
+                                    text = "Manual Drop Entry",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
                                 )
-                                Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Type an address or drop a pin on the map with a delivery timeslot.",
+                                    text = "Build a custom route without a PDF sheet",
                                     fontSize = 12.sp,
-                                    color = colors.textMuted,
-                                    lineHeight = 16.sp
+                                    color = colors.textMuted
                                 )
                             }
-                            Spacer(modifier = Modifier.width(10.dp))
                             Button(
                                 onClick = { showAddDeliveryModal = true },
-                                shape = RoundedCornerShape(12.dp),
+                                shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.brandPrimary,
                                     contentColor = colors.onBrandPrimary
                                 ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
                                 modifier = Modifier
-                                    .heightIn(min = 48.dp)
+                                    .heightIn(min = 44.dp)
                                     .testTag("import_add_delivery_manual_button")
                             ) {
                                 Icon(
@@ -383,7 +259,7 @@ fun ImportScreen(
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Add Delivery", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
+                                Text("Add Stop", fontSize = 12.5.sp, fontWeight = FontWeight.Bold)
                             }
                         }
                     }
@@ -398,51 +274,40 @@ fun ImportScreen(
                     ) {
                         when {
                             isImportingPdf -> {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                                    border = BorderStroke(1.dp, colors.brandPrimary.copy(alpha = 0.35f))
-                                ) {
-                                    Column(modifier = Modifier.padding(14.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            CircularProgressIndicator(
-                                                color = colors.brandPrimary,
-                                                modifier = Modifier.size(18.dp),
-                                                strokeWidth = 2.dp
-                                            )
-                                            Spacer(modifier = Modifier.width(12.dp))
-                                            Text(
-                                                text = pdfImportMessage ?: "Extracting stops from PDF...",
-                                                color = colors.textPrimary,
-                                                fontSize = 13.sp,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(10.dp))
-                                        LinearProgressIndicator(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(4.dp)
-                                                .clip(RoundedCornerShape(2.dp)),
+                                UniformCard(borderColor = colors.brandPrimary.copy(alpha = 0.35f)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        CircularProgressIndicator(
                                             color = colors.brandPrimary,
-                                            trackColor = colors.cardSurfaceVariant
+                                            modifier = Modifier.size(18.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Text(
+                                            text = pdfImportMessage ?: "Extracting stops from PDF...",
+                                            color = colors.textPrimary,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.SemiBold
                                         )
                                     }
+                                    Spacer(modifier = Modifier.height(10.dp))
+                                    LinearProgressIndicator(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(5.dp)
+                                            .clip(CircleShape),
+                                        color = colors.brandPrimary,
+                                        trackColor = colors.cardSurfaceVariant
+                                    )
                                 }
                             }
 
                             pdfImportError != null -> {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = colors.dangerBg),
-                                    border = BorderStroke(1.dp, colors.dangerBorder)
+                                UniformCard(
+                                    containerColor = colors.dangerBg,
+                                    borderColor = colors.dangerBorder,
+                                    contentPadding = PaddingValues(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
                                             imageVector = Icons.Default.Warning,
                                             contentDescription = "PDF Error",
@@ -473,16 +338,12 @@ fun ImportScreen(
                             }
 
                             pdfImportMessage != null -> {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    colors = CardDefaults.cardColors(containerColor = colors.deliveredBg),
-                                    border = BorderStroke(1.dp, colors.deliveredAccent.copy(alpha = 0.55f))
+                                UniformCard(
+                                    containerColor = colors.deliveredBg,
+                                    borderColor = colors.deliveredAccent.copy(alpha = 0.55f),
+                                    contentPadding = PaddingValues(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(start = 14.dp, top = 8.dp, bottom = 8.dp, end = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
                                         Icon(
                                             imageVector = Icons.Default.CheckCircle,
                                             contentDescription = "PDF Imported",
@@ -515,255 +376,201 @@ fun ImportScreen(
                     }
                 }
 
-                // Manifest Text Editor Card (unified header actions: Paste, Sample, Clear, Collapse)
+                // Manifest Text Editor Card
                 item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                        border = BorderStroke(1.dp, colors.borderSubtle)
-                    ) {
-                        Column(modifier = Modifier.padding(14.dp)) {
+                    UniformCard {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            UniformSectionHeader(text = "Manifest Text")
+
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
+                                IconButton(
+                                    onClick = { isEditorExpandedHeight = !isEditorExpandedHeight },
+                                    modifier = Modifier.size(40.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Description,
-                                        contentDescription = null,
-                                        tint = colors.brandPrimary,
-                                        modifier = Modifier.size(17.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(7.dp))
-                                    Text(
-                                        text = "MANIFEST TEXT",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = colors.textMuted,
-                                        fontWeight = FontWeight.Bold,
-                                        letterSpacing = 0.7.sp
+                                        imageVector = if (isEditorExpandedHeight) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
+                                        contentDescription = if (isEditorExpandedHeight) "Compact editor height" else "Expand editor height",
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
-
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                IconButton(
+                                    onClick = { isEditorCollapsed = !isEditorCollapsed },
+                                    modifier = Modifier.size(40.dp)
                                 ) {
-                                    IconButton(
-                                        onClick = { isEditorExpandedHeight = !isEditorExpandedHeight },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isEditorExpandedHeight) Icons.Default.UnfoldLess else Icons.Default.UnfoldMore,
-                                            contentDescription = if (isEditorExpandedHeight) "Compact editor height" else "Expand editor height",
-                                            tint = colors.textMuted,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                    }
-                                    IconButton(
-                                        onClick = { isEditorCollapsed = !isEditorCollapsed },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (isEditorCollapsed) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
-                                            contentDescription = if (isEditorCollapsed) "Show manifest text" else "Hide manifest text",
-                                            tint = colors.textMuted,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = if (isEditorCollapsed) Icons.Default.KeyboardArrowDown else Icons.Default.KeyboardArrowUp,
+                                        contentDescription = if (isEditorCollapsed) "Show manifest text" else "Hide manifest text",
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
                                 }
                             }
+                        }
 
-                            Spacer(modifier = Modifier.height(6.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
 
-                            // Clean quick-action bar for text entry
-                            FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            QuickActionPill(
+                                label = "Paste",
+                                icon = Icons.Default.ContentPaste,
+                                containerColor = colors.brandPrimary,
+                                contentColor = colors.onBrandPrimary,
+                                borderColor = colors.brandPrimary,
+                                onClick = {
+                                    val pasted = clipboardManager.getText()?.text
+                                    if (!pasted.isNullOrBlank()) {
+                                        viewModel.clearPdfImportStatus()
+                                        viewModel.setManifestInputText(pasted)
+                                        isEditorCollapsed = false
+                                    }
+                                }
+                            )
+
+                            if (manifestText.isNotBlank()) {
                                 QuickActionPill(
-                                    label = "Paste",
-                                    icon = Icons.Default.ContentPaste,
-                                    containerColor = colors.accentContainer,
-                                    contentColor = colors.onAccentContainer,
-                                    borderColor = colors.brandPrimary.copy(alpha = 0.25f),
+                                    label = "Clear",
+                                    icon = Icons.Default.Close,
+                                    containerColor = colors.cardSurface,
+                                    contentColor = colors.textMuted,
+                                    borderColor = colors.borderSubtle,
                                     onClick = {
-                                        val pasted = clipboardManager.getText()?.text
-                                        if (!pasted.isNullOrBlank()) {
-                                            viewModel.clearPdfImportStatus()
-                                            viewModel.setManifestInputText(pasted)
-                                            isEditorCollapsed = false
-                                        }
+                                        viewModel.clearPdfImportStatus()
+                                        viewModel.setManifestInputText("")
+                                        showAllStops = false
+                                        isEditorCollapsed = false
                                     }
                                 )
-
-                                if (manifestText.isNotBlank()) {
-                                    QuickActionPill(
-                                        label = "Clear",
-                                        icon = Icons.Default.Close,
-                                        containerColor = colors.cardSurface,
-                                        contentColor = colors.textMuted,
-                                        borderColor = colors.borderSubtle,
-                                        onClick = {
-                                            viewModel.clearPdfImportStatus()
-                                            viewModel.setManifestInputText("")
-                                            showAllStops = false
-                                            isEditorCollapsed = false
-                                        }
-                                    )
-                                }
                             }
+                        }
 
-                            AnimatedVisibility(
-                                visible = !isEditorCollapsed,
-                                enter = fadeIn() + expandVertically(),
-                                exit = fadeOut() + shrinkVertically()
-                            ) {
-                                Column {
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    OutlinedTextField(
-                                        value = manifestText,
-                                        onValueChange = { viewModel.setManifestInputText(it) },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(if (isEditorExpandedHeight) 236.dp else 132.dp)
-                                            .testTag("manifest_input_field"),
-                                        placeholder = {
-                                            Text(
-                                                "Paste delivery notes, customer names, addresses, phones, and time slots...",
-                                                color = colors.textMuted,
-                                                fontSize = 13.sp
-                                            )
-                                        },
-                                        textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                            color = colors.textPrimary,
-                                            lineHeight = 19.sp
-                                        ),
-                                        maxLines = 20,
-                                        shape = RoundedCornerShape(12.dp),
-                                        colors = OutlinedTextFieldDefaults.colors(
-                                            focusedContainerColor = colors.canvasBg,
-                                            unfocusedContainerColor = colors.canvasBg,
-                                            focusedBorderColor = colors.brandPrimary,
-                                            unfocusedBorderColor = colors.borderSubtle,
-                                            cursorColor = colors.brandPrimary
-                                        )
-                                    )
-                                }
-                            }
-
-                            if (isEditorCollapsed) {
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Surface(
+                        AnimatedVisibility(
+                            visible = !isEditorCollapsed,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Column {
+                                Spacer(modifier = Modifier.height(10.dp))
+                                OutlinedTextField(
+                                    value = manifestText,
+                                    onValueChange = { viewModel.setManifestInputText(it) },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .clickable { isEditorCollapsed = false },
-                                    shape = RoundedCornerShape(10.dp),
-                                    color = colors.canvasBg,
-                                    border = BorderStroke(1.dp, colors.borderSubtle)
-                                ) {
-                                    val lineCount = manifestText.lines().count { it.isNotBlank() }
-                                    Text(
-                                        text = if (lineCount > 0) {
-                                            "$lineCount lines loaded · Tap to view or edit raw text"
-                                        } else {
-                                            "Editor collapsed · Tap to type or paste manifest text"
-                                        },
-                                        color = colors.textMuted,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                        .height(if (isEditorExpandedHeight) 224.dp else 124.dp)
+                                        .testTag("manifest_input_field"),
+                                    placeholder = {
+                                        Text(
+                                            "Paste delivery notes, customer names, addresses, phones, and time slots...",
+                                            color = colors.textMuted,
+                                            fontSize = 13.sp
+                                        )
+                                    },
+                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
+                                        color = colors.textPrimary,
+                                        lineHeight = 19.sp
+                                    ),
+                                    maxLines = 20,
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedContainerColor = colors.canvasBg,
+                                        unfocusedContainerColor = colors.canvasBg,
+                                        focusedBorderColor = colors.brandPrimary,
+                                        unfocusedBorderColor = colors.borderSubtle,
+                                        cursorColor = colors.brandPrimary
                                     )
-                                }
+                                )
+                            }
+                        }
+
+                        if (isEditorCollapsed) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable { isEditorCollapsed = false },
+                                shape = RoundedCornerShape(10.dp),
+                                color = colors.canvasBg,
+                                border = BorderStroke(1.dp, colors.borderSubtle)
+                            ) {
+                                val lineCount = manifestText.lines().count { it.isNotBlank() }
+                                Text(
+                                    text = if (lineCount > 0) {
+                                        "$lineCount lines loaded · Tap to edit"
+                                    } else {
+                                        "Editor collapsed · Tap to paste or type"
+                                    },
+                                    color = colors.textMuted,
+                                    fontSize = 12.sp,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)
+                                )
                             }
                         }
                     }
                 }
 
-                // Extracted Stops Header + Telemetry Metrics
+                // Extracted Stops Header + Compact Chips
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "EXTRACTED DELIVERY STOPS",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textMuted,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 0.8.sp
+                            UniformSectionHeader(text = "Detected Stops")
+                            UniformStatusPill(
+                                text = "${parsedStops.size} Detected",
+                                containerColor = if (parsedStops.isNotEmpty()) colors.accentContainer else colors.cardSurfaceVariant,
+                                contentColor = if (parsedStops.isNotEmpty()) colors.onAccentContainer else colors.textMuted
                             )
-                            Surface(
-                                shape = RoundedCornerShape(20.dp),
-                                color = if (parsedStops.isNotEmpty()) colors.accentContainer else colors.cardSurfaceVariant
-                            ) {
-                                Text(
-                                    text = "${parsedStops.size} Stops Detected",
-                                    color = if (parsedStops.isNotEmpty()) colors.onAccentContainer else colors.textMuted,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 11.5.sp,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                                )
-                            }
                         }
 
                         if (parsedStops.isNotEmpty()) {
                             FlowRow(
-                                modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 SummaryMetricChip(
                                     icon = Icons.Default.AccessTime,
                                     text = "$slotCount/${parsedStops.size} Slots",
-                                    containerColor = colors.slotCardBg,
-                                    contentColor = colors.slotCardAccent,
-                                    borderColor = colors.slotCardBorder.copy(alpha = 0.35f)
+                                    colors = colors
                                 )
                                 SummaryMetricChip(
                                     icon = Icons.Default.Phone,
                                     text = "$phoneCount/${parsedStops.size} Phones",
-                                    containerColor = colors.cardSurface,
-                                    contentColor = colors.brandPrimary,
-                                    borderColor = colors.borderSubtle
+                                    colors = colors
                                 )
                                 SummaryMetricChip(
                                     icon = Icons.Default.Schedule,
-                                    text = if (extractedDeparture != null) "Dispatch $extractedDeparture" else "Start 09:00",
-                                    containerColor = if (extractedDeparture != null) colors.deliveredBg else colors.cardSurface,
-                                    contentColor = if (extractedDeparture != null) colors.deliveredAccent else colors.textMuted,
-                                    borderColor = if (extractedDeparture != null) colors.deliveredAccent.copy(alpha = 0.4f) else colors.borderSubtle
+                                    text = if (extractedDeparture != null) "Start $extractedDeparture" else "Start 09:00",
+                                    colors = colors
                                 )
                             }
                         }
                     }
                 }
 
-                // Parsed Stop Cards or Helpful Empty State
                 if (parsedStops.isEmpty()) {
                     item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                            border = BorderStroke(1.dp, colors.borderSubtle)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 24.dp, vertical = 28.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                        UniformCard {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(52.dp)
+                                        .size(44.dp)
                                         .clip(CircleShape)
                                         .background(colors.accentContainer),
                                     contentAlignment = Alignment.Center
@@ -772,23 +579,22 @@ fun ImportScreen(
                                         imageVector = Icons.Default.UploadFile,
                                         contentDescription = null,
                                         tint = colors.onAccentContainer,
-                                        modifier = Modifier.size(26.dp)
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
-                                Spacer(modifier = Modifier.height(12.dp))
-                                Text(
-                                    text = "Ready for your manifest",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Text(
-                                    text = "Choose a PDF route sheet above or paste manifest text to preview stops here.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = colors.textMuted,
-                                    textAlign = TextAlign.Center
-                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Ready for your manifest",
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = colors.textPrimary
+                                    )
+                                    Text(
+                                        text = "Choose a PDF, scan pages, or paste text above.",
+                                        fontSize = 12.5.sp,
+                                        color = colors.textMuted
+                                    )
+                                }
                             }
                         }
                     }
@@ -811,14 +617,14 @@ fun ImportScreen(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = CircleShape,
                                 border = BorderStroke(1.dp, colors.borderSubtle)
                             ) {
                                 Text(
                                     text = if (showAllStops) {
                                         "Show Fewer Stops"
                                     } else {
-                                        "Show All ${parsedStops.size} Stops (+${parsedStops.size - 5} more)"
+                                        "Show All ${parsedStops.size} Stops (+${parsedStops.size - 5})"
                                     },
                                     color = colors.brandPrimary,
                                     fontWeight = FontWeight.SemiBold,
@@ -830,14 +636,13 @@ fun ImportScreen(
                 }
             }
 
-            // Sticky Bottom Primary CTA
+            // Sticky Pill Primary CTA Footer
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                color = colors.cardSurface,
-                tonalElevation = 3.dp
+                color = colors.canvasBg
             ) {
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    HorizontalDivider(color = colors.borderSubtle, thickness = 1.dp)
+                    HorizontalDivider(color = colors.borderSubtle)
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -855,7 +660,7 @@ fun ImportScreen(
                                 .height(52.dp)
                                 .testTag("continue_to_pre_route_button"),
                             enabled = parsedStops.isNotEmpty(),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.brandPrimary,
                                 contentColor = colors.onBrandPrimary,
@@ -863,27 +668,22 @@ fun ImportScreen(
                                 disabledContentColor = colors.textMuted
                             )
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.Center
-                            ) {
-                                Text(
-                                    text = if (parsedStops.isNotEmpty()) {
-                                        "Review & Schedule (${parsedStops.size} Stops)"
-                                    } else {
-                                        "Add PDF or Manifest Text to Continue"
-                                    },
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
+                            Text(
+                                text = if (parsedStops.isNotEmpty()) {
+                                    "Continue to Schedule (${parsedStops.size} Stops)"
+                                } else {
+                                    "Add PDF or Manifest Text to Continue"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp
+                            )
+                            if (parsedStops.isNotEmpty()) {
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowForward,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                                if (parsedStops.isNotEmpty()) {
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
                             }
                         }
                     }
@@ -924,20 +724,17 @@ private fun QuickActionPill(
     containerColor: Color,
     contentColor: Color,
     borderColor: Color,
-    modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
     Surface(
         onClick = onClick,
-        modifier = modifier
-            .minimumInteractiveComponentSize()
-            .heightIn(min = 40.dp),
-        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.defaultMinSize(minHeight = 40.dp),
+        shape = CircleShape,
         color = containerColor,
         border = BorderStroke(1.dp, borderColor)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
@@ -951,7 +748,7 @@ private fun QuickActionPill(
                 text = label,
                 color = contentColor,
                 fontSize = 12.5.sp,
-                fontWeight = FontWeight.SemiBold
+                fontWeight = FontWeight.Bold
             )
         }
     }
@@ -961,29 +758,27 @@ private fun QuickActionPill(
 private fun SummaryMetricChip(
     icon: ImageVector,
     text: String,
-    containerColor: Color,
-    contentColor: Color,
-    borderColor: Color
+    colors: RouteThemePalette
 ) {
     Surface(
-        shape = RoundedCornerShape(10.dp),
-        color = containerColor,
-        border = BorderStroke(1.dp, borderColor)
+        shape = CircleShape,
+        color = colors.cardSurface,
+        border = BorderStroke(1.dp, colors.borderSubtle)
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             Icon(
                 imageVector = icon,
                 contentDescription = null,
-                tint = contentColor,
+                tint = colors.brandPrimary,
                 modifier = Modifier.size(13.dp)
             )
             Text(
                 text = text,
-                color = contentColor,
+                color = colors.textPrimary,
                 fontSize = 11.5.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -991,7 +786,6 @@ private fun SummaryMetricChip(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ImportStopPreviewCard(
     index: Int,
@@ -1000,174 +794,57 @@ private fun ImportStopPreviewCard(
 ) {
     val dropBadgeText = stop.dropNumber ?: "${index + 1}"
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = colors.cardSurface,
-        border = BorderStroke(1.dp, colors.borderSubtle)
-    ) {
+    UniformCard(contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp)) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(13.dp),
-            verticalAlignment = Alignment.Top
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
+            Column(
                 modifier = Modifier
-                    .size(30.dp)
-                    .clip(RoundedCornerShape(9.dp))
-                    .background(colors.brandPrimary),
-                contentAlignment = Alignment.Center
+                    .weight(1f)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = dropBadgeText,
-                    color = colors.onBrandPrimary,
+                    text = buildString {
+                        append("Drop #$dropBadgeText")
+                        if (!stop.orderId.isNullOrBlank()) append(" · #${stop.orderId}")
+                    },
+                    fontSize = 11.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textMuted
+                )
+                Text(
+                    text = stop.name,
+                    fontSize = 15.5.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stop.address,
                     fontSize = 12.5.sp,
-                    fontWeight = FontWeight.Bold
+                    color = colors.textMuted,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
-            Spacer(modifier = Modifier.width(12.dp))
-
-            Column(modifier = Modifier.weight(1f)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            stop.timeWindow?.let { win ->
+                Surface(
+                    shape = CircleShape,
+                    color = colors.cardSurfaceVariant
                 ) {
                     Text(
-                        text = stop.name,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontSize = 15.sp,
+                        text = "${win.startTime} - ${win.endTime}",
+                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
-                        color = colors.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
+                        color = colors.brandPrimary,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                        maxLines = 1
                     )
-
-                    stop.timeWindow?.let { win ->
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = colors.slotCardBg,
-                            border = BorderStroke(1.dp, colors.slotCardBorder.copy(alpha = 0.35f))
-                        ) {
-                            Text(
-                                text = "${win.startTime}–${win.endTime}",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.slotCardAccent,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
-                Row(verticalAlignment = Alignment.Top) {
-                    Icon(
-                        imageVector = Icons.Default.LocationOn,
-                        contentDescription = null,
-                        tint = colors.textMuted,
-                        modifier = Modifier
-                            .padding(top = 2.dp)
-                            .size(13.dp)
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = stop.address,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontSize = 12.5.sp,
-                        lineHeight = 17.sp,
-                        color = colors.textMuted,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                val hasPhone = stop.phone.isNotBlank()
-                val hasOrderId = !stop.orderId.isNullOrBlank()
-                val hasNotes = !stop.notes.isNullOrBlank()
-
-                if (hasPhone || hasOrderId || hasNotes) {
-                    Spacer(modifier = Modifier.height(8.dp))
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        if (hasPhone) {
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = colors.accentContainer.copy(alpha = 0.7f)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Phone,
-                                        contentDescription = null,
-                                        tint = colors.onAccentContainer,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Text(
-                                        text = stop.phone,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = colors.onAccentContainer,
-                                        maxLines = 1
-                                    )
-                                }
-                            }
-                        }
-
-                        if (hasOrderId) {
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = colors.cardSurfaceVariant
-                            ) {
-                                Text(
-                                    text = "Order #${stop.orderId}",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = colors.textMuted,
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                    maxLines = 1
-                                )
-                            }
-                        }
-
-                        if (hasNotes) {
-                            Surface(
-                                shape = RoundedCornerShape(7.dp),
-                                color = colors.warningBg
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.StickyNote2,
-                                        contentDescription = null,
-                                        tint = colors.warningText,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Text(
-                                        text = stop.notes.orEmpty(),
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = colors.warningText,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }

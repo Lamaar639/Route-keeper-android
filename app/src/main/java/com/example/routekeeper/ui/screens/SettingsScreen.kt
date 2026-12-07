@@ -23,27 +23,15 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BatteryChargingFull
-import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Coffee
-import androidx.compose.material.icons.filled.GpsFixed
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.Navigation
-import androidx.compose.material.icons.filled.Notifications
-import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Speed
-import androidx.compose.material.icons.filled.Timer
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
@@ -51,11 +39,20 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.routekeeper.data.service.DevicePowerMonitor
+import com.example.routekeeper.ui.components.UniformCard
+import com.example.routekeeper.ui.components.UniformPillOption
+import com.example.routekeeper.ui.components.UniformSectionHeader
+import com.example.routekeeper.ui.components.UniformStatusPill
+import com.example.routekeeper.ui.components.UniformSwitchRow
 import com.example.routekeeper.ui.theme.AppThemes
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.util.rememberRouteHapticController
@@ -78,354 +75,177 @@ fun SettingsScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(colors.canvasBg)
             .testTag("settings_screen_scroll"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 36.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // Centered Clean Header (matching Driver Settings screenshot)
         item {
-            Text(
-                text = "Driver Settings",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold,
-                color = colors.brandPrimary
-            )
-            Text(
-                text = "Visual themes, navigation launcher preferences, speed telemetry, and service dwell.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = colors.textMuted
-            )
-        }
-
-        // App Appearance & Theme Switcher
-        item {
-            Card(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("app_theme_settings_card"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(1.dp, colors.borderSubtle)
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.Palette,
-                                contentDescription = null,
-                                tint = colors.brandPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "APP THEME & VISUAL STYLE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textMuted,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
+                Text(
+                    text = "Driver Settings",
+                    fontSize = 26.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.brandPrimary,
+                    textAlign = TextAlign.Center
+                )
+                Text(
+                    text = "Visual themes, navigation launcher preferences,\nspeed telemetry, and service dwell.",
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp,
+                    color = colors.textMuted,
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
 
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.accentContainer)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = preferences.appTheme.displayName,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.onAccentContainer,
-                                fontSize = 11.sp
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Pick a visual palette suited to day or night driving. All routing, traffic, and GPS features remain identical.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted,
-                        fontSize = 12.sp
+        // Card 1: App Theme & Visual Style
+        item {
+            UniformCard(modifier = Modifier.testTag("app_theme_settings_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    UniformSectionHeader("APP THEME & VISUAL STYLE")
+                    UniformStatusPill(
+                        text = preferences.appTheme.displayName,
+                        containerColor = colors.accent,
+                        contentColor = colors.onAccent
                     )
+                }
 
-                    Spacer(modifier = Modifier.height(12.dp))
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        items(AppThemes.all, key = { it.id.name }) { spec ->
-                            val isSelected = preferences.appTheme == spec.id
-                            val p = spec.palette
-                            Card(
-                                modifier = Modifier
-                                    .width(148.dp)
-                                    .defaultMinSize(minHeight = 104.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable {
-                                        viewModel.updatePreferences(preferences.copy(appTheme = spec.id))
-                                    }
-                                    .testTag("theme_option_${spec.id.name.lowercase()}"),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = p.canvasBg),
-                                border = BorderStroke(
-                                    width = if (isSelected) 2.5.dp else 1.dp,
-                                    color = if (isSelected) colors.brandPrimary else colors.borderSubtle
+                Spacer(modifier = Modifier.height(12.dp))
+
+                LazyRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(AppThemes.all, key = { it.id.name }) { spec ->
+                        val isSelected = preferences.appTheme == spec.id
+                        val p = spec.palette
+                        Column(
+                            modifier = Modifier
+                                .width(114.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .border(
+                                    width = if (isSelected) 2.dp else 1.dp,
+                                    color = if (isSelected) colors.brandPrimary else colors.borderSubtle,
+                                    shape = RoundedCornerShape(14.dp)
                                 )
+                                .background(colors.cardSurface)
+                                .clickable {
+                                    viewModel.updatePreferences(preferences.copy(appTheme = spec.id))
+                                }
+                                .padding(6.dp)
+                                .testTag("theme_option_${spec.id.name.lowercase()}"),
+                            horizontalAlignment = Alignment.CenterHorizontally
+                        ) {
+                            // Miniature screen preview thumbnail matching screenshot
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(78.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(p.canvasBg)
+                                    .border(1.dp, p.borderSubtle, RoundedCornerShape(10.dp))
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    // Mini UI mockup preview strip
+                                Column(modifier = Modifier.fillMaxSize()) {
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(42.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(p.cardSurface)
-                                            .border(1.dp, p.borderSubtle, RoundedCornerShape(8.dp))
-                                            .padding(6.dp)
+                                            .height(22.dp)
+                                            .background(p.heroCardBg)
+                                            .padding(horizontal = 6.dp),
+                                        contentAlignment = Alignment.CenterStart
                                     ) {
                                         Row(
-                                            modifier = Modifier.fillMaxSize(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            Row(
-                                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                                verticalAlignment = Alignment.CenterVertically
-                                            ) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(18.dp)
-                                                        .clip(CircleShape)
-                                                        .background(p.brandPrimary)
-                                                )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .width(26.dp)
-                                                        .height(10.dp)
-                                                        .clip(RoundedCornerShape(4.dp))
-                                                        .background(p.heroCardBg)
-                                                )
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(14.dp)
-                                                        .clip(CircleShape)
-                                                        .background(p.accent)
-                                                )
-                                            }
-                                            if (isSelected) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(20.dp)
-                                                        .clip(CircleShape)
-                                                        .background(p.brandPrimary),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Check,
-                                                        contentDescription = "Selected Theme",
-                                                        tint = p.onBrandPrimary,
-                                                        modifier = Modifier.size(13.dp)
-                                                    )
-                                                }
-                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(p.accent)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(34.dp)
+                                                    .height(4.dp)
+                                                    .clip(CircleShape)
+                                                    .background(p.onHeroPrimary.copy(alpha = 0.85f))
+                                            )
                                         }
                                     }
 
-                                    Column {
-                                        Text(
-                                            text = spec.id.displayName,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = p.textPrimary,
-                                            maxLines = 1
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 8.dp, vertical = 8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.75f)
+                                                .height(6.dp)
+                                                .clip(CircleShape)
+                                                .background(p.brandPrimary.copy(alpha = 0.78f))
                                         )
-                                        Text(
-                                            text = "${if (spec.id.isDark) "Dark" else "Light"} · ${spec.id.subtitle}",
-                                            fontSize = 10.sp,
-                                            color = p.textMuted,
-                                            maxLines = 1
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.55f)
+                                                .height(5.dp)
+                                                .clip(CircleShape)
+                                                .background(p.textMuted.copy(alpha = 0.4f))
+                                        )
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.65f)
+                                                .height(5.dp)
+                                                .clip(CircleShape)
+                                                .background(p.brandPrimary.copy(alpha = 0.55f))
+                                        )
+                                    }
+                                }
+
+                                if (isSelected) {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopEnd)
+                                            .padding(4.dp)
+                                            .size(20.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White)
+                                            .border(1.dp, colors.brandPrimary, CircleShape),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Check,
+                                            contentDescription = "Selected Theme",
+                                            tint = colors.brandPrimary,
+                                            modifier = Modifier.size(13.dp)
                                         )
                                     }
                                 }
                             }
-                        }
-                    }
-                }
-            }
-        }
 
-        // Navigation App Preference
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(1.dp, colors.borderSubtle)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(imageVector = Icons.Default.Navigation, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "DEFAULT NAVIGATION APP",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    val navApps = listOf(
-                        "google" to "Google Maps",
-                        "waze" to "Waze",
-                        "osm" to "OpenStreetMap"
-                    )
-
-                    LazyRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        items(navApps, key = { it.first }) { (id, label) ->
-                            FilterChip(
-                                selected = preferences.defaultNavApp == id,
-                                onClick = {
-                                    if (preferences.defaultNavApp != id) {
-                                        haptics.onNavAppSwitched()
-                                        viewModel.updatePreferences(preferences.copy(defaultNavApp = id))
-                                    }
-                                },
-                                label = { Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium) },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.brandPrimary,
-                                    selectedLabelColor = colors.onBrandPrimary,
-                                    labelColor = colors.textPrimary
-                                ),
-                                modifier = Modifier
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("nav_app_chip_$id")
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // Default Dwell Time
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(1.dp, colors.borderSubtle)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(imageVector = Icons.Default.Timer, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Spacer(modifier = Modifier.height(6.dp))
                             Text(
-                                text = "DEFAULT STOP DWELL TIME",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textMuted,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.accentContainer)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = "%.1f min".format(preferences.defaultDwellMinutes),
-                                fontWeight = FontWeight.Bold,
-                                color = colors.onAccentContainer,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Slider(
-                        value = preferences.defaultDwellMinutes.toFloat(),
-                        onValueChange = { viewModel.updatePreferences(preferences.copy(defaultDwellMinutes = it.toDouble())) },
-                        valueRange = 4f..12f,
-                        steps = 15,
-                        colors = SliderDefaults.colors(
-                            thumbColor = colors.brandPrimary,
-                            activeTrackColor = colors.brandPrimary,
-                            inactiveTrackColor = colors.borderSubtle
-                        )
-                    )
-                }
-            }
-        }
-
-        // Default Quiet Layby Rest Stops
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("default_rest_stops_settings_card"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(1.dp, colors.borderSubtle)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(imageVector = Icons.Default.Coffee, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "DEFAULT QUIET LAYBY REST STOPS",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = "Scheduled break & slot-buffer layby stops pinned automatically between route drops.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted,
-                        fontSize = 12.sp
-                    )
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        (0..4).forEach { count ->
-                            FilterChip(
-                                selected = preferences.defaultRestStopCount == count,
-                                onClick = {
-                                    viewModel.updatePreferences(preferences.copy(defaultRestStopCount = count))
-                                },
-                                label = {
-                                    Text(
-                                        text = if (count == 0) "Off" else "$count",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.brandPrimary,
-                                    selectedLabelColor = colors.onBrandPrimary,
-                                    labelColor = colors.textPrimary
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("default_rest_stop_chip_$count")
+                                text = spec.id.displayName,
+                                fontSize = 11.5.sp,
+                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
@@ -433,348 +253,234 @@ fun SettingsScreen(
             }
         }
 
-        // Audio Alert Chimes
+        // Card 2: Navigation App (3 clean icon cards matching screenshot)
         item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(1.dp, colors.borderSubtle)
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(imageVector = Icons.Default.Notifications, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Audio Arrival Chimes",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
-                            )
-                        }
-                        Text(
-                            text = "Play a subtle chime and announce upcoming customer address when approaching next stop.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.textMuted,
-                            fontSize = 12.sp
-                        )
-                    }
+            UniformCard {
+                UniformSectionHeader("NAVIGATION APP")
+                Spacer(modifier = Modifier.height(12.dp))
 
-                    Switch(
-                        checked = preferences.audioAlertsEnabled,
-                        onCheckedChange = { viewModel.updatePreferences(preferences.copy(audioAlertsEnabled = it)) },
-                        colors = SwitchDefaults.colors(
-                            checkedThumbColor = colors.onBrandPrimary,
-                            checkedTrackColor = colors.brandPrimary
-                        )
-                    )
-                }
-            }
-        }
-
-        // Battery Saver Mode (reduces polling & map detail when not charging)
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("battery_saver_settings_card"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(
-                    width = if (isBatterySaverActive) 1.5.dp else 1.dp,
-                    color = if (isBatterySaverActive) colors.deliveredAccent else colors.borderSubtle
+                val navApps = listOf(
+                    NavAppTileSpec("google", "Google Maps", Icons.Default.LocationOn, Color(0xFF0E9F6E), Color(0xFFE8F5E9)),
+                    NavAppTileSpec("waze", "Waze", Icons.Default.DirectionsCar, Color(0xFF0284C7), Color(0xFFE0F2FE)),
+                    NavAppTileSpec("osm", "OpenStreetMap", Icons.Default.Explore, Color(0xFF4F772D), Color(0xFFECF3E3))
                 )
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                imageVector = if (isDeviceCharging) Icons.Default.BatteryChargingFull else Icons.Default.BatterySaver,
-                                contentDescription = null,
-                                tint = if (isBatterySaverActive) colors.deliveredAccent else colors.brandPrimary,
-                                modifier = Modifier.size(20.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    navApps.forEach { app ->
+                        val isSelected = preferences.defaultNavApp == app.id
+                        Surface(
+                            onClick = {
+                                if (preferences.defaultNavApp != app.id) {
+                                    haptics.onNavAppSwitched()
+                                    viewModel.updatePreferences(preferences.copy(defaultNavApp = app.id))
+                                }
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 82.dp)
+                                .testTag("nav_app_chip_${app.id}"),
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isSelected) colors.accentContainer.copy(alpha = 0.25f) else colors.cardSurface,
+                            border = BorderStroke(
+                                width = if (isSelected) 2.dp else 1.dp,
+                                color = if (isSelected) colors.brandPrimary else colors.borderSubtle
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(app.badgeBg),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = app.icon,
+                                        contentDescription = app.label,
+                                        tint = app.badgeTint,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.height(8.dp))
                                 Text(
-                                    text = "Battery Saver",
-                                    style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = colors.textPrimary
-                                )
-                                Text(
-                                    text = when {
-                                        isBatterySaverActive -> "Active · On Battery"
-                                        preferences.batterySaverEnabled && isDeviceCharging -> "Standby · Charging Detected"
-                                        else -> "Off · Full Performance"
-                                    },
+                                    text = app.label,
                                     fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = when {
-                                        isBatterySaverActive -> colors.deliveredAccent
-                                        preferences.batterySaverEnabled && isDeviceCharging -> colors.warningAccent
-                                        else -> colors.textMuted
-                                    },
-                                    modifier = Modifier.testTag("battery_saver_status_label")
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                    color = colors.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    textAlign = TextAlign.Center
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
 
-                        Switch(
-                            checked = preferences.batterySaverEnabled,
-                            onCheckedChange = { enabled ->
-                                viewModel.updatePreferences(preferences.copy(batterySaverEnabled = enabled))
+        // Card 3: Unified GPS & Telemetry Card (matching screenshot)
+        item {
+            UniformCard(modifier = Modifier.testTag("gps_interval_settings_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    UniformSectionHeader("GPS & TELEMETRY")
+                    if (isBatterySaverActive) {
+                        UniformStatusPill(
+                            text = "Saver ${effectiveIntervalSeconds}s",
+                            containerColor = colors.deliveredBg,
+                            contentColor = colors.deliveredAccent
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    (1..5).forEach { seconds ->
+                        val isSelected = preferences.gpsIntervalSeconds == seconds
+                        UniformPillOption(
+                            label = "${seconds}s",
+                            selected = isSelected,
+                            onClick = {
+                                viewModel.updatePreferences(preferences.copy(gpsIntervalSeconds = seconds))
                             },
-                            modifier = Modifier.testTag("battery_saver_switch"),
-                            colors = SwitchDefaults.colors(
-                                checkedThumbColor = colors.onBrandPrimary,
-                                checkedTrackColor = colors.brandPrimary
-                            )
+                            useFilledSelected = false,
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("gps_interval_chip_$seconds")
                         )
                     }
+                }
 
-                    Spacer(modifier = Modifier.height(8.dp))
-                    val saverGpsInterval = DevicePowerMonitor.effectiveGpsIntervalSeconds(
-                        userIntervalSeconds = preferences.gpsIntervalSeconds,
-                        batterySaverActive = true
+                Spacer(modifier = Modifier.height(10.dp))
+
+                UniformSwitchRow(
+                    label = "Speed Units (mph / km/h)",
+                    subtitle = if (preferences.useKmh) "Showing km/h & OSM limits" else "Showing mph & OSM limits",
+                    checked = preferences.useKmh,
+                    onCheckedChange = { viewModel.updatePreferences(preferences.copy(useKmh = it)) },
+                    switchTestTag = "unit_toggle_switch"
+                )
+
+                HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.6f))
+
+                UniformSwitchRow(
+                    label = "Audio Arrival Chimes",
+                    checked = preferences.audioAlertsEnabled,
+                    onCheckedChange = { viewModel.updatePreferences(preferences.copy(audioAlertsEnabled = it)) },
+                    switchTestTag = "audio_arrival_chimes_switch"
+                )
+
+                HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.6f))
+
+                val saverSub = when {
+                    isBatterySaverActive -> "Active on battery · Low detail map"
+                    preferences.batterySaverEnabled && isDeviceCharging -> "Standby while charging"
+                    else -> null
+                }
+                UniformSwitchRow(
+                    label = "Battery Saver Mode",
+                    subtitle = saverSub,
+                    checked = preferences.batterySaverEnabled,
+                    onCheckedChange = { viewModel.updatePreferences(preferences.copy(batterySaverEnabled = it)) },
+                    switchTestTag = "battery_saver_switch"
+                )
+            }
+        }
+
+        // Card 4: Consolidated Dwell Time & Rest Stops
+        item {
+            UniformCard(modifier = Modifier.testTag("default_rest_stops_settings_card")) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    UniformSectionHeader("SERVICE DWELL & BREAKS")
+                    UniformStatusPill(
+                        text = "%.1f min".format(preferences.defaultDwellMinutes),
+                        containerColor = colors.accentContainer,
+                        contentColor = colors.onAccentContainer
                     )
-                    Text(
-                        text = "When unplugged, lowers GPS polling to every ${saverGpsInterval}s, throttles speed-limit checks to 15s (150m cache), and switches the map to Low Detail mode to extend battery during long shifts.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 17.sp
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Slider(
+                    value = preferences.defaultDwellMinutes.toFloat(),
+                    onValueChange = {
+                        viewModel.updatePreferences(preferences.copy(defaultDwellMinutes = it.toDouble()))
+                    },
+                    valueRange = 4f..12f,
+                    steps = 15,
+                    colors = SliderDefaults.colors(
+                        thumbColor = colors.brandPrimary,
+                        activeTrackColor = colors.brandPrimary,
+                        inactiveTrackColor = colors.borderSubtle
                     )
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Quiet Layby Rest Stops",
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = colors.textPrimary
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    (0..4).forEach { count ->
+                        UniformPillOption(
+                            label = if (count == 0) "Off" else "$count",
+                            selected = preferences.defaultRestStopCount == count,
+                            onClick = {
+                                viewModel.updatePreferences(preferences.copy(defaultRestStopCount = count))
+                            },
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("default_rest_stop_chip_$count")
+                        )
+                    }
                 }
             }
         }
 
-        // GPS Logging Frequency (1s to 5s)
+        // Clean compact version footer
         item {
-            Card(
+            Text(
+                text = "RouteKeeper v1.0 · OpenStreetMap Road Routing",
+                fontSize = 11.5.sp,
+                color = colors.textMuted,
+                textAlign = TextAlign.Center,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag("gps_interval_settings_card"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(1.dp, colors.borderSubtle)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(imageVector = Icons.Default.GpsFixed, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "GPS LOGGING INTERVAL",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.textMuted,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.accentContainer)
-                                .padding(horizontal = 8.dp, vertical = 2.dp)
-                        ) {
-                            Text(
-                                text = if (isBatterySaverActive) {
-                                    "Every ${effectiveIntervalSeconds}s (Saver)"
-                                } else {
-                                    "Every ${preferences.gpsIntervalSeconds}s"
-                                },
-                                fontWeight = FontWeight.Bold,
-                                color = colors.onAccentContainer,
-                                fontSize = 12.sp
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = if (isBatterySaverActive) {
-                            "Base preference is ${preferences.gpsIntervalSeconds}s; throttled to ${effectiveIntervalSeconds}s while on battery with Battery Saver enabled."
-                        } else {
-                            "Choose how often GPS coordinates and vehicle speed are obtained and logged while navigating (1 to 5 seconds)."
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted,
-                        fontSize = 12.sp
-                    )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        (1..5).forEach { seconds ->
-                            val isSelected = preferences.gpsIntervalSeconds == seconds
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = {
-                                    viewModel.updatePreferences(preferences.copy(gpsIntervalSeconds = seconds))
-                                },
-                                label = {
-                                    Text(
-                                        text = "${seconds}s",
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = colors.brandPrimary,
-                                    selectedLabelColor = colors.onBrandPrimary,
-                                    labelColor = colors.textPrimary
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .defaultMinSize(minHeight = 48.dp)
-                                    .testTag("gps_interval_chip_$seconds")
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // GPS Speed Limit & Unit Preferences
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("speed_telemetry_settings_card"),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(1.dp, colors.borderSubtle)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(imageVector = Icons.Default.Speed, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "DRIVER SPEED & TELEMETRY",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "Speed Display Units",
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.textPrimary
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = !preferences.useKmh,
-                            onClick = { viewModel.updatePreferences(preferences.copy(useKmh = false)) },
-                            label = { Text("MPH (Miles/hr)", fontSize = 12.sp, fontWeight = FontWeight.Medium) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.brandPrimary,
-                                selectedLabelColor = colors.onBrandPrimary,
-                                labelColor = colors.textPrimary
-                            ),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("unit_mph_chip")
-                        )
-                        FilterChip(
-                            selected = preferences.useKmh,
-                            onClick = { viewModel.updatePreferences(preferences.copy(useKmh = true)) },
-                            label = { Text("KM/H (Kilometers/hr)", fontSize = 12.sp, fontWeight = FontWeight.Medium) },
-                            colors = FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = colors.brandPrimary,
-                                selectedLabelColor = colors.onBrandPrimary,
-                                labelColor = colors.textPrimary
-                            ),
-                            modifier = Modifier
-                                .defaultMinSize(minHeight = 48.dp)
-                                .testTag("unit_kmh_chip")
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(12.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(colors.accentContainer.copy(alpha = 0.72f))
-                            .padding(12.dp)
-                    ) {
-                        Column {
-                            Text(
-                                text = "Automatic OpenStreetMap Speed Limits",
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.onAccentContainer
-                            )
-                            Spacer(modifier = Modifier.height(3.dp))
-                            Text(
-                                text = "Speed thresholds are detected automatically per road from OpenStreetMap maxspeed & highway data at the driver's live GPS position.",
-                                fontSize = 11.sp,
-                                color = colors.textMuted,
-                                lineHeight = 16.sp
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // App Info
-        item {
-            Card(
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp),
-                colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                border = BorderStroke(1.dp, colors.borderSubtle)
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(imageVector = Icons.Default.Info, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "ABOUT ROUTEKEEPER",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = colors.textMuted,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "RouteKeeper v1.0.0 (Build 2026)\nBuilt with Jetpack Compose & OpenStreetMap. Zero external cloud tracking subscriptions required.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = colors.textMuted,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp
-                    )
-                }
-            }
+                    .padding(top = 4.dp)
+            )
         }
     }
 }
+
+private data class NavAppTileSpec(
+    val id: String,
+    val label: String,
+    val icon: ImageVector,
+    val badgeTint: Color,
+    val badgeBg: Color
+)

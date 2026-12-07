@@ -24,21 +24,26 @@ class NavigationLauncherTest {
     )
 
     @Test
-    fun `car candidates prioritize exact coordinates with preferred app then implicit geo fallback`() {
+    fun `car candidates prioritize pure exact coordinates first then canonical query and labeled fallback`() {
         val candidates = NavigationLauncher.buildCarNavCandidates(stop(), "google")
-        assertTrue(candidates.size >= 4)
+        assertTrue(candidates.size >= 5)
 
         assertEquals("com.google.android.apps.maps", candidates[0].packageName)
-        assertTrue(candidates[0].uriString.startsWith("geo:51.5074,-0.1278?q=51.5074,-0.1278("))
+        assertEquals("geo:51.5074,-0.1278", candidates[0].uriString)
 
         assertEquals("com.google.android.apps.maps", candidates[1].packageName)
-        assertEquals("geo:51.5074,-0.1278", candidates[1].uriString)
-
-        val implicitLabeled = candidates.first { it.packageName == null && it.uriString.contains("?q=51.5074,-0.1278") }
-        assertNull(implicitLabeled.packageName)
+        assertEquals("geo:0,0?q=51.5074,-0.1278", candidates[1].uriString)
 
         val implicitPure = candidates.first { it.packageName == null && it.uriString == "geo:51.5074,-0.1278" }
         assertNull(implicitPure.packageName)
+
+        val implicitCanonical = candidates.first { it.packageName == null && it.uriString == "geo:0,0?q=51.5074,-0.1278" }
+        assertNull(implicitCanonical.packageName)
+
+        // Ensure pure lat,lon comes strictly before any label-containing geo URI
+        val pureIdx = candidates.indexOfFirst { it.packageName == null && it.uriString == "geo:51.5074,-0.1278" }
+        val labeledIdx = candidates.indexOfFirst { it.uriString.contains("(") }
+        assertTrue(pureIdx in 0 until labeledIdx)
     }
 
     @Test
@@ -52,7 +57,7 @@ class NavigationLauncherTest {
     }
 
     @Test
-    fun `phone candidates pass coordinates to google navigation and waze deep links`() {
+    fun `phone candidates pass exact coordinates to google navigation, waze, and osm`() {
         val googleCandidates = NavigationLauncher.buildPhoneNavCandidates(stop(), "google")
         assertEquals("google.navigation:q=51.5074,-0.1278&mode=d", googleCandidates[0].uriString)
         assertEquals("com.google.android.apps.maps", googleCandidates[0].packageName)
@@ -61,10 +66,10 @@ class NavigationLauncherTest {
         val wazeCandidates = NavigationLauncher.buildPhoneNavCandidates(stop(), "waze")
         assertEquals("waze://?ll=51.5074,-0.1278&navigate=yes", wazeCandidates[0].uriString)
         assertEquals("com.waze", wazeCandidates[0].packageName)
-        assertTrue(wazeCandidates.any { it.uriString.startsWith("geo:51.5074,-0.1278") })
+        assertTrue(wazeCandidates.any { it.uriString == "geo:51.5074,-0.1278" })
 
         val osmCandidates = NavigationLauncher.buildPhoneNavCandidates(stop(), "osm")
-        assertTrue(osmCandidates[0].uriString.startsWith("geo:51.5074,-0.1278?q=51.5074,-0.1278"))
+        assertEquals("geo:51.5074,-0.1278", osmCandidates[0].uriString)
         assertNull(osmCandidates[0].packageName)
     }
 }

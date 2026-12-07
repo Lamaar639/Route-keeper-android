@@ -2,14 +2,12 @@ package com.example.routekeeper.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -18,31 +16,19 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
-import androidx.compose.material.icons.filled.GpsFixed
-import androidx.compose.material.icons.filled.Movie
-import androidx.compose.material.icons.filled.PhoneAndroid
 import androidx.compose.material.icons.filled.RestartAlt
-import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Share
-import androidx.compose.material.icons.filled.Square
-import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.Checkbox
-import androidx.compose.material3.CheckboxDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,9 +40,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +52,10 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.routekeeper.data.model.VideoExportSettings
+import com.example.routekeeper.ui.components.UniformCard
+import com.example.routekeeper.ui.components.UniformPillOption
+import com.example.routekeeper.ui.components.UniformSectionHeader
+import com.example.routekeeper.ui.components.UniformSwitchRow
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.viewmodel.RouteViewModel
 import kotlin.math.roundToInt
@@ -94,49 +81,70 @@ fun VideoExportDialog(
     val hasActualTrack = sampleCount >= 2
 
     Dialog(
-        onDismissRequest = {
-            if (!isExporting) onDismiss()
-        },
+        onDismissRequest = { if (!isExporting) onDismiss() },
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .widthIn(max = 560.dp)
-                .fillMaxHeight(0.88f)
-                .clip(RoundedCornerShape(20.dp))
+                .fillMaxWidth(0.94f)
+                .widthIn(max = 540.dp)
+                .fillMaxHeight(0.89f)
+                .clip(RoundedCornerShape(24.dp))
                 .testTag("video_export_dialog"),
             color = colors.canvasBg,
-            tonalElevation = 8.dp
+            tonalElevation = 8.dp,
+            border = BorderStroke(1.dp, colors.borderSubtle)
         ) {
-            Column(modifier = Modifier.padding(18.dp)) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 16.dp)
+            ) {
+                // Top-right close icon row + Clean Hero Header
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    if (!isExporting) {
+                        IconButton(
+                            onClick = onDismiss,
                             modifier = Modifier
-                                .size(38.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.brandPrimary),
-                            contentAlignment = Alignment.Center
+                                .align(Alignment.TopEnd)
+                                .size(48.dp)
+                                .testTag("close_video_export_button")
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Movie,
-                                contentDescription = "Export Route Video",
-                                tint = colors.onBrandPrimary,
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Close",
+                                tint = colors.textPrimary,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 14.dp, end = 44.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(colors.heroCardBg),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Videocam,
+                                contentDescription = "Export Route Video",
+                                tint = colors.onHeroPrimary,
+                                modifier = Modifier.size(24.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
                                 text = "Export Route MP4 Video",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
+                                fontSize = 18.sp,
                                 color = colors.textPrimary
                             )
                             Text(
@@ -146,92 +154,75 @@ fun VideoExportDialog(
                             )
                         }
                     }
-
-                    if (!isExporting) {
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .size(48.dp)
-                                .testTag("close_video_export_button")
-                        ) {
-                            Icon(imageVector = Icons.Default.Close, contentDescription = "Close", tint = colors.textMuted)
-                        }
-                    }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Scrollable content
+                // Scrollable cards
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    // Export Progress Live Card
+                    // Live Progress Card
                     if (isExporting) {
                         item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = colors.heroCardBg)
+                            UniformCard(
+                                cornerRadius = 18.dp,
+                                containerColor = colors.heroCardBg,
+                                borderColor = colors.heroCardBg,
+                                contentPadding = PaddingValues(16.dp)
                             ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Text(
-                                            text = "ENCODING MP4 ROUTE VIDEO",
-                                            color = colors.accent,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = "${(exportProgress * 100).toInt()}%",
-                                            color = colors.onHeroPrimary,
-                                            fontSize = 13.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-
-                                    Spacer(modifier = Modifier.height(10.dp))
-                                    LinearProgressIndicator(
-                                        progress = { exportProgress },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(8.dp)
-                                            .clip(RoundedCornerShape(4.dp)),
-                                        color = colors.accent,
-                                        trackColor = colors.heroCardContainer
-                                    )
-
-                                    Spacer(modifier = Modifier.height(8.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Text(
-                                        text = exportStage,
-                                        color = colors.onHeroMuted,
+                                        text = "ENCODING MP4 ROUTE VIDEO",
+                                        color = colors.accent,
                                         fontSize = 11.sp,
-                                        fontWeight = FontWeight.Medium
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                    Text(
+                                        text = "${(exportProgress * 100).toInt()}%",
+                                        color = colors.onHeroPrimary,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Bold
                                     )
                                 }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                LinearProgressIndicator(
+                                    progress = { exportProgress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(8.dp)
+                                        .clip(CircleShape),
+                                    color = colors.accent,
+                                    trackColor = colors.heroCardContainer
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = exportStage,
+                                    color = colors.onHeroMuted,
+                                    fontSize = 11.5.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
                             }
                         }
                     }
 
-                    // Error card
+                    // Error Card
                     if (exportError != null) {
                         item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = colors.dangerBg),
-                                border = BorderStroke(1.dp, colors.dangerBorder)
+                            UniformCard(
+                                cornerRadius = 18.dp,
+                                containerColor = colors.dangerBg,
+                                borderColor = colors.dangerBorder,
+                                contentPadding = PaddingValues(14.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
                                     Icon(
                                         imageVector = Icons.Default.Warning,
                                         contentDescription = "Export Error",
@@ -250,7 +241,7 @@ fun VideoExportDialog(
                         }
                     }
 
-                    // Exported Result Card (Save to Gallery & Share)
+                    // Exported Result Card
                     exportedResult?.let { result ->
                         item {
                             val speedDisplay = if (preferences.useKmh) {
@@ -258,279 +249,231 @@ fun VideoExportDialog(
                             } else {
                                 "${result.maxSpeedMph.roundToInt()} mph"
                             }
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("exported_video_result_card"),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = colors.deliveredBg),
-                                border = BorderStroke(1.5.dp, colors.deliveredAccent)
+                            UniformCard(
+                                modifier = Modifier.testTag("exported_video_result_card"),
+                                cornerRadius = 18.dp,
+                                containerColor = colors.deliveredBg,
+                                borderColor = colors.deliveredAccent,
+                                borderWidth = 1.5.dp,
+                                contentPadding = PaddingValues(14.dp)
                             ) {
-                                Column(modifier = Modifier.padding(14.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            imageVector = Icons.Default.CheckCircle,
-                                            contentDescription = "Export Ready",
-                                            tint = colors.deliveredAccent,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = "MP4 Video Ready for Review",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 14.sp,
-                                            color = colors.textPrimary
-                                        )
-                                    }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(
-                                        text = result.filename,
-                                        fontSize = 11.sp,
-                                        color = colors.textPrimary,
-                                        fontWeight = FontWeight.SemiBold
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircle,
+                                        contentDescription = "Export Ready",
+                                        tint = colors.deliveredAccent,
+                                        modifier = Modifier.size(20.dp)
                                     )
+                                    Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "${result.durationSeconds}s · ${result.sampleCount} telemetry pts · Peak $speedDisplay · ${result.speedingCount} speeding alerts",
-                                        fontSize = 11.sp,
-                                        color = colors.textMuted
+                                        text = "MP4 Video Ready for Review",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        color = colors.textPrimary
                                     )
-
-                                    Spacer(modifier = Modifier.height(12.dp))
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        Button(
-                                            onClick = { viewModel.saveExportedVideoToGallery() },
-                                            enabled = !isSavingToGallery,
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("save_video_gallery_button"),
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.buttonColors(
-                                                containerColor = colors.deliveredAccent,
-                                                contentColor = colors.onDelivered
-                                            )
-                                        ) {
-                                            Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text(
-                                                text = when {
-                                                    isSavingToGallery -> "Saving..."
-                                                    savedToGallerySuccess == true -> "Saved ✓"
-                                                    else -> "Save Gallery"
-                                                },
-                                                fontSize = 12.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
-
-                                        OutlinedButton(
-                                            onClick = { viewModel.shareExportedVideo(context) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("share_video_button"),
-                                            shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(1.dp, colors.brandPrimary)
-                                        ) {
-                                            Icon(imageVector = Icons.Default.Share, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("Share MP4", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.brandPrimary)
-                                        }
-                                    }
-
-                                    if (savedToGallerySuccess == true) {
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "Saved to Movies/RouteKeeper in device gallery.",
-                                            fontSize = 11.sp,
-                                            color = colors.deliveredAccent,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    } else if (savedToGallerySuccess == false) {
-                                        Spacer(modifier = Modifier.height(6.dp))
-                                        Text(
-                                            text = "Could not save to gallery. Try Share MP4 instead.",
-                                            fontSize = 11.sp,
-                                            color = colors.dangerAccent
-                                        )
-                                    }
                                 }
-                            }
-                        }
-                    }
-
-                    // Route Telemetry Source Selector
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                            border = BorderStroke(1.dp, colors.borderSubtle)
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text("ROUTE DATA SOURCE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
-                                Spacer(modifier = Modifier.height(8.dp))
-
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = result.filename,
+                                    fontSize = 11.5.sp,
+                                    color = colors.textPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "${result.durationSeconds}s · ${result.sampleCount} telemetry pts · Peak $speedDisplay · ${result.speedingCount} speeding alerts",
+                                    fontSize = 11.sp,
+                                    color = colors.textMuted
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    val isActualSelected = settings.videoSource == "actual" && hasActualTrack
-                                    Box(
+                                    Button(
+                                        onClick = { viewModel.saveExportedVideoToGallery() },
+                                        enabled = !isSavingToGallery,
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(
-                                                if (isActualSelected) colors.accentContainer
-                                                else if (!hasActualTrack) colors.cardSurfaceVariant
-                                                else colors.canvasBg
-                                            )
-                                            .border(
-                                                width = if (isActualSelected) 2.dp else 1.dp,
-                                                color = if (isActualSelected) colors.brandPrimary else colors.borderSubtle,
-                                                shape = RoundedCornerShape(10.dp)
-                                            )
-                                            .clickable(enabled = !isExporting && hasActualTrack) {
-                                                viewModel.updateVideoExportSettings(settings.copy(videoSource = "actual"))
-                                            }
-                                            .padding(10.dp)
-                                            .testTag("video_source_actual_option")
+                                            .height(48.dp)
+                                            .testTag("save_video_gallery_button"),
+                                        shape = CircleShape,
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = colors.deliveredAccent,
+                                            contentColor = colors.onDelivered
+                                        )
                                     ) {
-                                        Column {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    imageVector = Icons.Default.GpsFixed,
-                                                    contentDescription = null,
-                                                    tint = if (isActualSelected) colors.onAccentContainer else colors.textMuted,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Actual Driven GPS",
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 12.sp,
-                                                    color = if (isActualSelected) colors.onAccentContainer else if (hasActualTrack) colors.textPrimary else colors.textMuted
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Text(
-                                                text = if (hasActualTrack) "$sampleCount GPS + Speed pts" else "Needs 2+ GPS pts",
-                                                fontSize = 10.sp,
-                                                color = if (hasActualTrack) colors.brandPrimary else colors.warningAccent,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        }
+                                        Icon(imageVector = Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = when {
+                                                isSavingToGallery -> "Saving..."
+                                                savedToGallerySuccess == true -> "Saved"
+                                                else -> "Save Gallery"
+                                            },
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     }
 
-                                    val isPlannedSelected = settings.videoSource == "planned" || !hasActualTrack
-                                    Box(
+                                    OutlinedButton(
+                                        onClick = { viewModel.shareExportedVideo(context) },
                                         modifier = Modifier
                                             .weight(1f)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(if (isPlannedSelected) colors.accentContainer else colors.canvasBg)
-                                            .border(
-                                                width = if (isPlannedSelected) 2.dp else 1.dp,
-                                                color = if (isPlannedSelected) colors.brandPrimary else colors.borderSubtle,
-                                                shape = RoundedCornerShape(10.dp)
-                                            )
-                                            .clickable(enabled = !isExporting) {
-                                                viewModel.updateVideoExportSettings(settings.copy(videoSource = "planned"))
-                                            }
-                                            .padding(10.dp)
-                                            .testTag("video_source_planned_option")
+                                            .height(48.dp)
+                                            .testTag("share_video_button"),
+                                        shape = CircleShape,
+                                        border = BorderStroke(1.dp, colors.brandPrimary)
                                     ) {
-                                        Column {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                Icon(
-                                                    imageVector = Icons.Default.Route,
-                                                    contentDescription = null,
-                                                    tint = if (isPlannedSelected) colors.onAccentContainer else colors.textMuted,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                                Spacer(modifier = Modifier.width(6.dp))
-                                                Text(
-                                                    text = "Planned Route",
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 12.sp,
-                                                    color = if (isPlannedSelected) colors.onAccentContainer else colors.textPrimary
-                                                )
-                                            }
-                                            Spacer(modifier = Modifier.height(3.dp))
-                                            Text(
-                                                text = "Scheduled route tour",
-                                                fontSize = 10.sp,
-                                                color = if (isPlannedSelected) colors.onAccentContainer.copy(alpha = 0.8f) else colors.textMuted
-                                            )
-                                        }
+                                        Icon(imageVector = Icons.Default.Share, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Share MP4", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.brandPrimary)
                                     }
                                 }
-
-                                if (!hasActualTrack) {
-                                    Spacer(modifier = Modifier.height(8.dp))
+                                if (savedToGallerySuccess == true) {
+                                    Spacer(modifier = Modifier.height(6.dp))
                                     Text(
-                                        text = "Tip: Tap Navigate on any stop to record live GPS, speed, and OpenStreetMap road limits for incident export.",
+                                        text = "Saved to Movies/RouteKeeper in device gallery.",
                                         fontSize = 11.sp,
-                                        color = colors.textMuted,
-                                        lineHeight = 15.sp
+                                        color = colors.deliveredAccent,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                } else if (savedToGallerySuccess == false) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Could not save to gallery. Try Share MP4 instead.",
+                                        fontSize = 11.sp,
+                                        color = colors.dangerAccent
                                     )
                                 }
                             }
                         }
                     }
 
-                    // Duration Length Section
+                    // Card 1: VIDEO SOURCE
                     item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                            border = BorderStroke(1.dp, colors.borderSubtle)
+                        UniformCard(
+                            cornerRadius = 18.dp,
+                            contentPadding = PaddingValues(14.dp)
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("VIDEO LENGTH", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .background(colors.accentContainer)
-                                            .padding(horizontal = 8.dp, vertical = 2.dp)
-                                    ) {
-                                        Text("${settings.durationSeconds} Seconds", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = colors.onAccentContainer)
-                                    }
-                                }
+                            UniformSectionHeader("VIDEO SOURCE")
+                            Spacer(modifier = Modifier.height(10.dp))
 
+                            val isActualSelected = settings.videoSource == "actual" && hasActualTrack
+                            val isPlannedSelected = settings.videoSource == "planned" || !hasActualTrack
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                UniformPillOption(
+                                    label = if (hasActualTrack) "Actual GPS Track ($sampleCount pts)" else "Actual GPS (0 pts)",
+                                    selected = isActualSelected,
+                                    enabled = !isExporting && hasActualTrack,
+                                    onClick = { viewModel.updateVideoExportSettings(settings.copy(videoSource = "actual")) },
+                                    modifier = Modifier
+                                        .weight(1.35f)
+                                        .testTag("video_source_actual_option")
+                                )
+                                UniformPillOption(
+                                    label = "Planned Route",
+                                    selected = isPlannedSelected,
+                                    enabled = !isExporting,
+                                    onClick = { viewModel.updateVideoExportSettings(settings.copy(videoSource = "planned")) },
+                                    modifier = Modifier
+                                        .weight(0.95f)
+                                        .testTag("video_source_planned_option")
+                                )
+                            }
+
+                            if (!hasActualTrack) {
                                 Spacer(modifier = Modifier.height(8.dp))
-                                val presets = listOf(10 to "10s Quick", 15 to "15s Standard", 25 to "25s Detailed", 40 to "40s Reel")
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    items(presets) { (sec, label) ->
-                                        FilterChip(
-                                            selected = settings.durationSeconds == sec,
-                                            onClick = { viewModel.updateVideoExportSettings(settings.copy(durationSeconds = sec)) },
-                                            label = { Text(label, fontSize = 11.sp) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = colors.brandPrimary,
-                                                selectedLabelColor = colors.onBrandPrimary
-                                            ),
-                                            enabled = !isExporting
-                                        )
-                                    }
-                                }
+                                Text(
+                                    text = "Start GPS or tap Navigate on a stop to record speed & OSM road limits for Actual GPS export.",
+                                    fontSize = 11.sp,
+                                    color = colors.textMuted,
+                                    lineHeight = 15.sp
+                                )
+                            }
+                        }
+                    }
 
-                                Spacer(modifier = Modifier.height(6.dp))
+                    // Card 2: ASPECT RATIO & QUALITY (Consolidated card matching screenshot)
+                    item {
+                        UniformCard(
+                            cornerRadius = 18.dp,
+                            contentPadding = PaddingValues(14.dp)
+                        ) {
+                            UniformSectionHeader("ASPECT RATIO & QUALITY")
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Text(
+                                text = "Aspect Ratios",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf("9:16", "16:9", "1:1").forEach { ratio ->
+                                    UniformPillOption(
+                                        label = ratio,
+                                        selected = settings.aspectRatio == ratio,
+                                        enabled = !isExporting,
+                                        onClick = { viewModel.updateVideoExportSettings(settings.copy(aspectRatio = ratio)) }
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(12.dp))
+
+                            Text(
+                                text = "Resolutions",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = colors.textPrimary
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf("720p", "1080p", "2.5k", "4K").forEach { resKey ->
+                                    UniformPillOption(
+                                        label = resKey,
+                                        selected = settings.resolution == resKey,
+                                        enabled = !isExporting,
+                                        onClick = { viewModel.updateVideoExportSettings(settings.copy(resolution = resKey)) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("video_res_${resKey.lowercase().replace(".", "_")}")
+                                    )
+                                }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Duration",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = colors.textPrimary
+                                )
                                 Slider(
                                     value = settings.durationSeconds.toFloat(),
-                                    onValueChange = { viewModel.updateVideoExportSettings(settings.copy(durationSeconds = it.toInt())) },
+                                    onValueChange = {
+                                        viewModel.updateVideoExportSettings(
+                                            settings.copy(durationSeconds = it.roundToInt().coerceIn(5, 60))
+                                        )
+                                    },
                                     valueRange = 5f..60f,
-                                    steps = 10,
+                                    modifier = Modifier.weight(1f),
                                     colors = SliderDefaults.colors(
                                         thumbColor = colors.brandPrimary,
                                         activeTrackColor = colors.brandPrimary,
@@ -538,366 +481,182 @@ fun VideoExportDialog(
                                     ),
                                     enabled = !isExporting
                                 )
-                            }
-                        }
-                    }
-
-                    // Video Resolution Selector (Up to 4K)
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                            border = BorderStroke(1.dp, colors.borderSubtle)
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text("VIDEO RESOLUTION", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
-                                Spacer(modifier = Modifier.height(10.dp))
-
-                                val resolutions = listOf(
-                                    Triple("4K", "4K Ultra HD", "3840x2160"),
-                                    Triple("2.5k", "2.5K QHD", "2560x1440"),
-                                    Triple("1080p", "1080p FHD", "1920x1080"),
-                                    Triple("720p", "720p HD", "1280x720")
+                                Text(
+                                    text = "${settings.durationSeconds}s",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = colors.textPrimary
                                 )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    resolutions.forEach { (key, title, sub) ->
-                                        val isSelected = settings.resolution == key
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(8.dp))
-                                                .background(if (isSelected) colors.accentContainer else colors.canvasBg)
-                                                .border(
-                                                    width = if (isSelected) 2.dp else 1.dp,
-                                                    color = if (isSelected) colors.brandPrimary else colors.borderSubtle,
-                                                    shape = RoundedCornerShape(8.dp)
-                                                )
-                                                .clickable(enabled = !isExporting) {
-                                                    viewModel.updateVideoExportSettings(settings.copy(resolution = key))
-                                                }
-                                                .padding(vertical = 8.dp, horizontal = 4.dp)
-                                                .testTag("video_res_${key.lowercase().replace(".", "_")}"),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Text(
-                                                    text = key,
-                                                    fontWeight = FontWeight.Black,
-                                                    fontSize = 13.sp,
-                                                    color = if (isSelected) colors.onAccentContainer else colors.textPrimary
-                                                )
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Text(
-                                                    text = sub,
-                                                    fontSize = 8.5.sp,
-                                                    color = if (isSelected) colors.onAccentContainer.copy(alpha = 0.8f) else colors.textMuted,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
                             }
-                        }
-                    }
 
-                    // Aspect Ratio Selector
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                            border = BorderStroke(1.dp, colors.borderSubtle)
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text("FRAME ASPECT RATIO", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
-                                Spacer(modifier = Modifier.height(10.dp))
+                            Spacer(modifier = Modifier.height(8.dp))
 
-                                val ratios = listOf(
-                                    Triple("9:16", "Vertical (9:16)", "Mobile"),
-                                    Triple("16:9", "Landscape (16:9)", "Incident Review"),
-                                    Triple("1:1", "Square (1:1)", "Fleet Feed")
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                UniformPillOption(
+                                    label = "Dynamic Follow",
+                                    selected = settings.cameraMode == "dynamic-follow",
+                                    enabled = !isExporting,
+                                    onClick = { viewModel.updateVideoExportSettings(settings.copy(cameraMode = "dynamic-follow")) },
+                                    modifier = Modifier.weight(1.1f)
                                 )
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    ratios.forEach { (key, _, desc) ->
-                                        val isSelected = settings.aspectRatio == key
-                                        Box(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(if (isSelected) colors.accentContainer else colors.canvasBg)
-                                                .border(
-                                                    width = if (isSelected) 2.dp else 1.dp,
-                                                    color = if (isSelected) colors.brandPrimary else colors.borderSubtle,
-                                                    shape = RoundedCornerShape(10.dp)
-                                                )
-                                                .clickable(enabled = !isExporting) {
-                                                    viewModel.updateVideoExportSettings(settings.copy(aspectRatio = key))
-                                                }
-                                                .padding(10.dp),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                                Icon(
-                                                    imageVector = when (key) {
-                                                        "9:16" -> Icons.Default.PhoneAndroid
-                                                        "16:9" -> Icons.Default.Tv
-                                                        else -> Icons.Default.Square
-                                                    },
-                                                    contentDescription = null,
-                                                    tint = if (isSelected) colors.onAccentContainer else colors.textMuted,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                                Spacer(modifier = Modifier.height(4.dp))
-                                                Text(key, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = if (isSelected) colors.onAccentContainer else colors.textPrimary)
-                                                Text(desc, fontSize = 9.sp, color = if (isSelected) colors.onAccentContainer.copy(alpha = 0.8f) else colors.textMuted, maxLines = 1)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    // Camera Mode Selector
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                            border = BorderStroke(1.dp, colors.borderSubtle)
-                        ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Text("CAMERA PERSPECTIVE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                val modes = listOf(
-                                    "dynamic-follow" to "Dynamic Follow (Cockpit)",
-                                    "overview" to "Territory Overview (Full Route)"
+                                UniformPillOption(
+                                    label = "Overview",
+                                    selected = settings.cameraMode == "overview",
+                                    enabled = !isExporting,
+                                    onClick = { viewModel.updateVideoExportSettings(settings.copy(cameraMode = "overview")) },
+                                    modifier = Modifier.weight(0.9f)
                                 )
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    items(modes) { (mode, title) ->
-                                        FilterChip(
-                                            selected = settings.cameraMode == mode,
-                                            onClick = { viewModel.updateVideoExportSettings(settings.copy(cameraMode = mode)) },
-                                            label = { Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
-                                            colors = FilterChipDefaults.filterChipColors(
-                                                selectedContainerColor = colors.brandPrimary,
-                                                selectedLabelColor = colors.onBrandPrimary
-                                            ),
-                                            enabled = !isExporting
-                                        )
-                                    }
-                                }
                             }
                         }
                     }
 
-                    // Display Elements & Overlays Checklist
+                    // Card 3: HUD & MAP OVERLAYS
                     item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                            border = BorderStroke(1.dp, colors.borderSubtle)
+                        UniformCard(
+                            cornerRadius = 18.dp,
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 8.dp, bottom = 10.dp)
                         ) {
-                            Column(modifier = Modifier.padding(14.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("WHAT TO DISPLAY ON VIDEO", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = colors.textMuted)
-                                    IconButton(
-                                        onClick = {
-                                            viewModel.updateVideoExportSettings(
-                                                VideoExportSettings(
-                                                    videoSource = if (hasActualTrack) "actual" else "planned"
-                                                )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                UniformSectionHeader("HUD & MAP OVERLAYS")
+                                IconButton(
+                                    onClick = {
+                                        viewModel.updateVideoExportSettings(
+                                            VideoExportSettings(
+                                                videoSource = if (hasActualTrack) "actual" else "planned"
                                             )
-                                        },
-                                        modifier = Modifier.size(48.dp),
-                                        enabled = !isExporting
-                                    ) {
-                                        Icon(imageVector = Icons.Default.RestartAlt, contentDescription = "Reset Overlays", tint = colors.textMuted, modifier = Modifier.size(18.dp))
-                                    }
+                                        )
+                                    },
+                                    modifier = Modifier.size(48.dp),
+                                    enabled = !isExporting
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.RestartAlt,
+                                        contentDescription = "Reset Overlays",
+                                        tint = colors.textMuted,
+                                        modifier = Modifier.size(18.dp)
+                                    )
                                 }
-
-                                Spacer(modifier = Modifier.height(6.dp))
-
-                                DisplayToggleRow(
-                                    label = "Embed GPS Speed Graph & Speeding Alerts",
-                                    checked = settings.showSpeedTelemetry,
-                                    enabled = !isExporting,
-                                    onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showSpeedTelemetry = it)) }
-                                )
-                                DisplayToggleRow(
-                                    label = "Driver Speedometer & Speed Limit HUD",
-                                    checked = settings.showSpeedometer,
-                                    enabled = !isExporting,
-                                    onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showSpeedometer = it)) }
-                                )
-                                DisplayToggleRow(
-                                    label = "Speed-Coded Traveled GPS Trail",
-                                    checked = settings.showTrail,
-                                    enabled = !isExporting,
-                                    onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showTrail = it)) }
-                                )
-                                DisplayToggleRow(
-                                    label = "Delivery Van & Headlights",
-                                    checked = settings.showVan,
-                                    enabled = !isExporting,
-                                    onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showVan = it)) }
-                                )
-                                DisplayToggleRow(
-                                    label = "Stop Pins & Sequence Badges",
-                                    checked = settings.showStopPins,
-                                    enabled = !isExporting,
-                                    onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showStopPins = it)) }
-                                )
-                                DisplayToggleRow(
-                                    label = "Customer Names & Addresses",
-                                    checked = settings.showStopNames,
-                                    enabled = !isExporting,
-                                    onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showStopNames = it)) }
-                                )
-                                DisplayToggleRow(
-                                    label = "Customer Booked Time Slot Badges",
-                                    checked = settings.showTimeWindows,
-                                    enabled = !isExporting,
-                                    onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showTimeWindows = it)) }
-                                )
-                                DisplayToggleRow(
-                                    label = "Route Cockpit Title Bar",
-                                    checked = settings.showCockpitHud,
-                                    enabled = !isExporting,
-                                    onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showCockpitHud = it)) }
-                                )
-                                DisplayToggleRow(
-                                    label = "Timeline Scrub Bar",
-                                    checked = settings.showScrubBar,
-                                    enabled = !isExporting,
-                                    onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showScrubBar = it)) }
-                                )
-                                DisplayToggleRow(
-                                    label = "RouteKeeper Watermark",
-                                    checked = settings.showWatermark,
-                                    enabled = !isExporting,
-                                    onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showWatermark = it)) }
-                                )
                             }
+
+                            UniformSwitchRow(
+                                label = "Speed Telemetry",
+                                checked = settings.showSpeedTelemetry,
+                                enabled = !isExporting,
+                                onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showSpeedTelemetry = it)) }
+                            )
+                            HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.55f))
+                            UniformSwitchRow(
+                                label = "Speedometer Dial",
+                                checked = settings.showSpeedometer,
+                                enabled = !isExporting,
+                                onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showSpeedometer = it)) }
+                            )
+                            HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.55f))
+                            UniformSwitchRow(
+                                label = "Cockpit HUD",
+                                checked = settings.showCockpitHud,
+                                enabled = !isExporting,
+                                onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showCockpitHud = it)) }
+                            )
+                            HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.55f))
+                            UniformSwitchRow(
+                                label = "Stop Pins & Names",
+                                checked = settings.showStopPins,
+                                enabled = !isExporting,
+                                onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showStopPins = it)) }
+                            )
+                            HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.55f))
+                            UniformSwitchRow(
+                                label = "Customer Addresses",
+                                checked = settings.showStopNames,
+                                enabled = !isExporting,
+                                onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showStopNames = it)) }
+                            )
+                            HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.55f))
+                            UniformSwitchRow(
+                                label = "Booked Time Slot Badges",
+                                checked = settings.showTimeWindows,
+                                enabled = !isExporting,
+                                onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showTimeWindows = it)) }
+                            )
+                            HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.55f))
+                            UniformSwitchRow(
+                                label = "Speed-Coded GPS Trail",
+                                checked = settings.showTrail,
+                                enabled = !isExporting,
+                                onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showTrail = it)) }
+                            )
+                            HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.55f))
+                            UniformSwitchRow(
+                                label = "Delivery Van & Headlights",
+                                checked = settings.showVan,
+                                enabled = !isExporting,
+                                onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showVan = it)) }
+                            )
+                            HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.55f))
+                            UniformSwitchRow(
+                                label = "Timeline Scrub Bar",
+                                checked = settings.showScrubBar,
+                                enabled = !isExporting,
+                                onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showScrubBar = it)) }
+                            )
+                            HorizontalDivider(color = colors.borderSubtle.copy(alpha = 0.55f))
+                            UniformSwitchRow(
+                                label = "RouteKeeper Watermark",
+                                checked = settings.showWatermark,
+                                enabled = !isExporting,
+                                onCheckedChange = { viewModel.updateVideoExportSettings(settings.copy(showWatermark = it)) }
+                            )
                         }
                     }
                 }
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                // Action Buttons Footer
+                // Pinned Full-Width Pill Bottom CTA
                 if (isExporting) {
                     Button(
                         onClick = { viewModel.closeVideoExportDialog() },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .height(52.dp)
                             .testTag("cancel_video_export_button"),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = colors.dangerAccent,
                             contentColor = Color.White
                         )
                     ) {
-                        Text("Cancel Export", fontWeight = FontWeight.Bold)
+                        Text("Cancel Export", fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
                 } else {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    Button(
+                        onClick = { viewModel.startVideoExport() },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(52.dp)
+                            .testTag("start_video_export_button"),
+                        shape = CircleShape,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = colors.brandPrimary,
+                            contentColor = colors.onBrandPrimary
+                        )
                     ) {
-                        OutlinedButton(
-                            onClick = onDismiss,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(50.dp)
-                                .testTag("dismiss_video_export_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, colors.borderSubtle)
-                        ) {
-                            Text("Close", fontWeight = FontWeight.SemiBold, color = colors.textPrimary)
-                        }
-
-                        Button(
-                            onClick = { viewModel.startVideoExport() },
-                            modifier = Modifier
-                                .weight(2f)
-                                .height(50.dp)
-                                .testTag("start_video_export_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.brandPrimary,
-                                contentColor = colors.onBrandPrimary
-                            )
-                        ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Icon(imageVector = Icons.Default.Videocam, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = if (exportedResult != null) "Re-Export ${settings.aspectRatio} MP4" else "Export ${settings.aspectRatio} MP4",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp
-                                )
-                            }
-                        }
+                        Text(
+                            text = if (exportedResult != null) "Re-Generate MP4 Video" else "Generate MP4 Video",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 15.sp
+                        )
                     }
                 }
             }
         }
-    }
-}
-
-@Composable
-fun DisplayToggleRow(
-    label: String,
-    checked: Boolean,
-    enabled: Boolean,
-    onCheckedChange: (Boolean) -> Unit
-) {
-    val colors = RouteTheme.colors
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .defaultMinSize(minHeight = 48.dp)
-            .clickable(enabled = enabled) { onCheckedChange(!checked) }
-            .padding(vertical = 2.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = label,
-            fontSize = 12.sp,
-            color = colors.textPrimary,
-            fontWeight = FontWeight.Medium,
-            modifier = Modifier.weight(1f)
-        )
-        Checkbox(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            enabled = enabled,
-            colors = CheckboxDefaults.colors(
-                checkedColor = colors.brandPrimary,
-                checkmarkColor = colors.onBrandPrimary,
-                uncheckedColor = colors.textMuted
-            )
-        )
     }
 }

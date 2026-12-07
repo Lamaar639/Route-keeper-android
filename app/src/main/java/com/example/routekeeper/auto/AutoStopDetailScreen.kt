@@ -31,19 +31,19 @@ class AutoStopDetailScreen(
 
     private val repository = RouteRepositoryProvider.get(carContext)
     private var currentStopId: String = initialStopId
+    private var lastRenderedSignature: AutoStopDetailSignature? = null
+    private var hasRenderedOnce: Boolean = false
 
     init {
         lifecycleScope.launch {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                combine(
-                    repository.activeDraft,
-                    repository.sessionState,
-                    GpsTrackingCoordinator.isTracking,
-                    GpsSessionManager.gpsStatusMessage
-                ) { draft, _, _, _ ->
-                    draft
-                }.collectLatest {
-                    invalidate()
+                combine(repository.activeDraft, repository.preferences) { draft, prefs ->
+                    AutoRouteMapper.computeStopDetailSignature(draft, currentStopId, prefs.defaultNavApp)
+                }.collectLatest { newSig ->
+                    if (hasRenderedOnce && newSig != lastRenderedSignature) {
+                        lastRenderedSignature = newSig
+                        invalidate()
+                    }
                 }
             }
         }
@@ -53,6 +53,12 @@ class AutoStopDetailScreen(
     override fun onGetTemplate(): Template {
         val draft = repository.activeDraft.value
         val stop = draft?.stops?.find { it.id == currentStopId }
+        hasRenderedOnce = true
+        lastRenderedSignature = AutoRouteMapper.computeStopDetailSignature(
+            draft = draft,
+            stopId = currentStopId,
+            defaultNavApp = repository.preferences.value.defaultNavApp
+        )
 
         if (draft == null || stop == null) {
             return MessageTemplate.Builder("This stop is no longer in the active route.")

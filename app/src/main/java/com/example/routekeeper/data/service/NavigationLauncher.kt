@@ -37,8 +37,8 @@ object NavigationLauncher {
 
     /**
      * Ordered candidate URIs + target packages for CarContext.ACTION_NAVIGATE on Android Auto.
-     * Passes exact latitude/longitude first so Google Maps / Waze on the head unit plots the
-     * precise delivery pin, with labeled geo query, pure coordinate geo URI, and address fallback.
+     * Uses pure coordinates (`geo:lat,lon` then `geo:0,0?q=lat,lon`) so navigation apps route to
+     * the exact stored house/pin coordinates instead of re-geocoding or snapping to a main road.
      */
     fun buildCarNavCandidates(
         stop: DeliveryStop,
@@ -53,16 +53,18 @@ object NavigationLauncher {
 
         val candidates = mutableListOf<NavIntentCandidate>()
         if (lat != null && lon != null) {
-            val labeledCoordGeo = "geo:$lat,$lon?q=$lat,$lon($encodedLabel)"
             val pureCoordGeo = "geo:$lat,$lon"
+            val canonicalQueryCoordGeo = "geo:0,0?q=$lat,$lon"
+            val labeledCoordGeo = "geo:0,0?q=$lat,$lon($encodedLabel)"
+
             if (preferredPkg != null) {
-                candidates.add(NavIntentCandidate(labeledCoordGeo, preferredPkg))
                 candidates.add(NavIntentCandidate(pureCoordGeo, preferredPkg))
+                candidates.add(NavIntentCandidate(canonicalQueryCoordGeo, preferredPkg))
             }
-            candidates.add(NavIntentCandidate(labeledCoordGeo, null))
             candidates.add(NavIntentCandidate(pureCoordGeo, null))
-        }
-        if (addr.isNotBlank()) {
+            candidates.add(NavIntentCandidate(canonicalQueryCoordGeo, null))
+            candidates.add(NavIntentCandidate(labeledCoordGeo, null))
+        } else if (addr.isNotBlank()) {
             val encodedAddr = encodeComponent(addr)
             val queryGeo = "geo:0,0?q=$encodedAddr"
             if (preferredPkg != null) {
@@ -94,7 +96,8 @@ object NavigationLauncher {
                 if (lat != null && lon != null) {
                     candidates.add(NavIntentCandidate("waze://?ll=$lat,$lon&navigate=yes", PKG_WAZE))
                     candidates.add(NavIntentCandidate("https://waze.com/ul?ll=$lat,$lon&navigate=yes", PKG_WAZE))
-                    candidates.add(NavIntentCandidate("geo:$lat,$lon?q=$lat,$lon($encodedLabel)", null))
+                    candidates.add(NavIntentCandidate("geo:$lat,$lon", PKG_WAZE))
+                    candidates.add(NavIntentCandidate("geo:$lat,$lon", null))
                     candidates.add(NavIntentCandidate("https://waze.com/ul?ll=$lat,$lon&navigate=yes", null))
                 } else if (addr.isNotBlank()) {
                     candidates.add(NavIntentCandidate("waze://?q=$encodedAddr&navigate=yes", PKG_WAZE))
@@ -105,8 +108,9 @@ object NavigationLauncher {
             }
             "osm" -> {
                 if (lat != null && lon != null) {
-                    candidates.add(NavIntentCandidate("geo:$lat,$lon?q=$lat,$lon($encodedLabel)", null))
                     candidates.add(NavIntentCandidate("geo:$lat,$lon", null))
+                    candidates.add(NavIntentCandidate("geo:0,0?q=$lat,$lon", null))
+                    candidates.add(NavIntentCandidate("geo:0,0?q=$lat,$lon($encodedLabel)", null))
                 } else if (addr.isNotBlank()) {
                     candidates.add(NavIntentCandidate("geo:0,0?q=$encodedAddr", null))
                 }
@@ -116,8 +120,9 @@ object NavigationLauncher {
                     candidates.add(NavIntentCandidate("google.navigation:q=$lat,$lon&mode=d", PKG_GOOGLE_MAPS))
                     candidates.add(NavIntentCandidate("google.navigation:q=$lat,$lon", PKG_GOOGLE_MAPS))
                     candidates.add(NavIntentCandidate("google.navigation:q=$lat,$lon", null))
-                    candidates.add(NavIntentCandidate("geo:$lat,$lon?q=$lat,$lon($encodedLabel)", PKG_GOOGLE_MAPS))
-                    candidates.add(NavIntentCandidate("geo:$lat,$lon?q=$lat,$lon($encodedLabel)", null))
+                    candidates.add(NavIntentCandidate("geo:$lat,$lon", PKG_GOOGLE_MAPS))
+                    candidates.add(NavIntentCandidate("geo:$lat,$lon", null))
+                    candidates.add(NavIntentCandidate("geo:0,0?q=$lat,$lon", null))
                 } else if (addr.isNotBlank()) {
                     candidates.add(NavIntentCandidate("google.navigation:q=$encodedAddr&mode=d", PKG_GOOGLE_MAPS))
                     candidates.add(NavIntentCandidate("google.navigation:q=$encodedAddr", PKG_GOOGLE_MAPS))
@@ -135,21 +140,26 @@ object NavigationLauncher {
         defaultNavApp: String
     ): Boolean {
         val candidates = buildCarNavCandidates(stop, defaultNavApp)
-        for (candidate in candidates) {
-            val intent = Intent(CarContext.ACTION_NAVIGATE, Uri.parse(candidate.uriString)).apply {
-                candidate.packageName?.let { setPackage(it) }
+        val preferredPkg = preferredPackageFor(defaultNavApp)
+
+        // 1. Try explicit preferred package via CarContext.ACTION_NAVIGATE
+        for (candidate in candidates.filter { it.packageName != null }) {
+            if (tryStartCarApp(carContext, candidate)) return true
+        }
+
+        // 2. If user chose Waze and head-unit rejected explicit package on ACTION_NAVIGATE,
+        // try Waze companion deep-link with exact lat/lon so Waze projects onto Android Auto
+        // rather than defaulting to another nav app.
+        if (preferredPkg == PKG_WAZE) {
+            val wazeDirect = buildPhoneNavCandidates(stop, "waze").filter { it.packageName == PKG_WAZE }
+            for (candidate in wazeDirect) {
+                if (tryStartPhoneActivity(carContext.applicationContext, candidate)) return true
             }
-            val succeeded = try {
-                carContext.startCarApp(intent)
-                true
-            } catch (_: HostException) {
-                false
-            } catch (_: SecurityException) {
-                false
-            } catch (_: Exception) {
-                false
-            }
-            if (succeeded) return true
+        }
+
+        // 3. Implicit CarContext.ACTION_NAVIGATE (with pure geo:lat,lon first)
+        for (candidate in candidates.filter { it.packageName == null }) {
+            if (tryStartCarApp(carContext, candidate)) return true
         }
         return false
     }
@@ -161,17 +171,37 @@ object NavigationLauncher {
     ): Boolean {
         val candidates = buildPhoneNavCandidates(stop, defaultNavApp)
         for (candidate in candidates) {
-            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(candidate.uriString)).apply {
-                candidate.packageName?.let { setPackage(it) }
-                if (context !is Activity) {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            }
-            val launched = runCatching {
-                context.startActivity(intent)
-            }.isSuccess
-            if (launched) return true
+            if (tryStartPhoneActivity(context, candidate)) return true
         }
         return false
+    }
+
+    private fun tryStartCarApp(carContext: CarContext, candidate: NavIntentCandidate): Boolean {
+        val intent = Intent(CarContext.ACTION_NAVIGATE, Uri.parse(candidate.uriString)).apply {
+            candidate.packageName?.let { setPackage(it) }
+        }
+        return try {
+            carContext.startCarApp(intent)
+            true
+        } catch (_: HostException) {
+            false
+        } catch (_: SecurityException) {
+            false
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun tryStartPhoneActivity(context: Context, candidate: NavIntentCandidate): Boolean {
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(candidate.uriString)).apply {
+            candidate.packageName?.let { setPackage(it) }
+            if (context !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        return runCatching {
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
     }
 }

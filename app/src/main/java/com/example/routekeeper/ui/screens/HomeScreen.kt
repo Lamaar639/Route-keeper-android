@@ -4,6 +4,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,23 +25,18 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.AddLocationAlt
-import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Navigation
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PictureAsPdf
-import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -52,17 +48,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import com.example.routekeeper.ui.components.AddDeliveryDialog
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.routekeeper.data.service.RoutingService
+import com.example.routekeeper.ui.components.AddDeliveryDialog
+import com.example.routekeeper.ui.components.UniformCard
+import com.example.routekeeper.ui.components.UniformStatusPill
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.util.rememberRouteHapticController
 import com.example.routekeeper.ui.viewmodel.RouteViewModel
@@ -72,7 +73,8 @@ fun HomeScreen(
     viewModel: RouteViewModel,
     onNavigateToRoute: () -> Unit,
     onNavigateToImport: () -> Unit,
-    onNavigateToHistory: () -> Unit
+    onNavigateToHistory: () -> Unit,
+    onSaveRoute: () -> Unit = { viewModel.saveDraftToHistory() }
 ) {
     val activeDraft by viewModel.activeDraft.collectAsState()
     val savedRoutes by viewModel.savedRoutes.collectAsState()
@@ -89,7 +91,6 @@ fun HomeScreen(
         }
     }
 
-    // Only treat a route as active on the Home screen while deliveries remain incomplete.
     val activeInProgressDraft = activeDraft?.takeIf { draft ->
         draft.stops.any { !it.delivered }
     }
@@ -97,21 +98,23 @@ fun HomeScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(colors.canvasBg)
             .testTag("home_screen_scroll"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 32.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // App Title & Welcome Header
+        // App Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "RouteKeeper",
-                        style = MaterialTheme.typography.headlineMedium,
+                        style = MaterialTheme.typography.headlineLarge,
+                        fontSize = 27.sp,
                         color = colors.brandPrimary,
                         fontWeight = FontWeight.Bold
                     )
@@ -122,39 +125,51 @@ fun HomeScreen(
                     )
                 }
 
-                Box(
+                IconButton(
+                    onClick = {
+                        if (activeDraft != null) onNavigateToRoute() else onNavigateToImport()
+                    },
                     modifier = Modifier
-                        .size(44.dp)
+                        .size(48.dp)
                         .clip(CircleShape)
-                        .background(colors.heroCardBg),
-                    contentAlignment = Alignment.Center
+                        .background(colors.heroCardBg)
                 ) {
                     Icon(
                         imageVector = Icons.Default.Navigation,
-                        contentDescription = "RouteKeeper",
+                        contentDescription = "Open Route",
                         tint = colors.accent,
-                        modifier = Modifier.size(24.dp)
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
         }
 
-        // Top Section: Active Route Card (only while deliveries remain) OR Start New Route Card
+        // Hero Card: Active Route (matching Home screenshot) OR Start New Route
         item {
             if (activeInProgressDraft != null) {
                 val draft = activeInProgressDraft
                 val nextStopIndex = draft.stops.indexOfFirst { !it.delivered }
                 val nextStop = if (nextStopIndex >= 0) draft.stops[nextStopIndex] else null
 
-                Card(
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("active_route_card"),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = colors.heroCardBg),
-                    border = BorderStroke(1.dp, colors.borderSubtle.copy(alpha = 0.35f))
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.heroCardBg,
+                    shadowElevation = 3.dp
                 ) {
-                    Column(modifier = Modifier.padding(18.dp)) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(colors.heroCardBg, colors.heroCardContainer)
+                                )
+                            )
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -162,41 +177,36 @@ fun HomeScreen(
                         ) {
                             Text(
                                 text = "ACTIVE ROUTE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.accent,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.sp
+                                letterSpacing = 0.9.sp,
+                                color = colors.onHeroPrimary.copy(alpha = 0.9f)
                             )
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .background(colors.heroCardContainer)
-                                    .padding(horizontal = 8.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = "${paceStats.stopsPerHour} stops/hr pace",
-                                    color = colors.accent,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            }
+                            UniformStatusPill(
+                                text = "${paceStats.stopsPerHour} stops/hr pace",
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent
+                            )
                         }
 
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = draft.name,
-                            style = MaterialTheme.typography.titleLarge,
-                            color = colors.onHeroPrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Text(
-                            text = "${draft.stops.size} Stops · ${RoutingService.formatDistance(draft.distanceMeters)} · Finish ~${paceStats.projectedFinishTime}",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = colors.onHeroMuted,
-                            fontSize = 13.sp
-                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = draft.name,
+                                fontSize = 22.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onHeroPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${draft.stops.size} Stops · ${RoutingService.formatDistance(draft.distanceMeters)} · Finish ~${paceStats.projectedFinishTime}",
+                                fontSize = 13.sp,
+                                color = colors.onHeroMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
 
-                        // Next Stop & High-Contrast ETA Spotlight
                         if (nextStop != null) {
                             val nextRouteNum = "${nextStopIndex + 1}"
                             val origDrop = nextStop.dropNumber ?: nextStop.sourceSequence.takeIf { it > 0 }?.toString()
@@ -205,191 +215,162 @@ fun HomeScreen(
                                 if (!nextStop.orderId.isNullOrBlank()) add("Order #${nextStop.orderId}")
                             }.joinToString(" · ")
                             val nextEtaText = nextStop.estimatedArrival ?: draft.departureStartTime
-                            Spacer(modifier = Modifier.height(12.dp))
+
                             Surface(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("active_route_next_stop_panel"),
-                                shape = RoundedCornerShape(12.dp),
-                                color = colors.heroCardContainer,
-                                border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.45f))
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.Black.copy(alpha = 0.22f),
+                                border = BorderStroke(1.dp, colors.onHeroPrimary.copy(alpha = 0.14f))
                             ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                Column(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
                                         Text(
-                                            text = "NEXT STOP #$nextRouteNum",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Black,
-                                            color = colors.accent,
-                                            letterSpacing = 0.8.sp
-                                        )
-                                        Spacer(modifier = Modifier.height(2.dp))
-                                        Text(
-                                            text = nextStop.name,
-                                            fontSize = 15.sp,
-                                            fontWeight = FontWeight.Bold,
+                                            text = "NEXT STOP",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold,
                                             color = colors.onHeroPrimary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            letterSpacing = 0.7.sp
                                         )
-                                        Text(
-                                            text = nextStop.address,
-                                            fontSize = 12.sp,
-                                            color = colors.onHeroMuted,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        if (paperworkRef.isNotBlank()) {
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = paperworkRef,
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = colors.accent,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            UniformStatusPill(
+                                                text = "ETA $nextEtaText",
+                                                containerColor = colors.accent,
+                                                contentColor = colors.onAccent,
+                                                modifier = Modifier.testTag("active_route_next_stop_eta")
                                             )
+                                            Surface(
+                                                onClick = {
+                                                    haptics.onMarkDoneClick(nextStop.delivered)
+                                                    viewModel.markStopDelivered(nextStop.id)
+                                                },
+                                                shape = CircleShape,
+                                                color = colors.deliveredAccent,
+                                                modifier = Modifier
+                                                    .size(32.dp)
+                                                    .testTag("home_active_card_mark_done_button")
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = "Mark Next Stop Delivered",
+                                                        tint = colors.onDelivered,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
 
-                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Text(
+                                        text = buildString {
+                                            append("#$nextRouteNum · ${nextStop.name}")
+                                            if (nextStop.address.isNotBlank()) append(" · ${nextStop.address}")
+                                            if (paperworkRef.isNotBlank()) append("\n$paperworkRef")
+                                        },
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp,
+                                        color = colors.onHeroMuted,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
 
-                                    // High-contrast Next Stop ETA badge
-                                    Box(
-                                        modifier = Modifier
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(colors.accent)
-                                            .padding(horizontal = 10.dp, vertical = 8.dp)
-                                            .testTag("active_route_next_stop_eta"),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                    nextStop.timeWindow?.let { win ->
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = colors.onHeroPrimary.copy(alpha = 0.14f),
+                                            modifier = Modifier.testTag("home_next_stop_timeslot")
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
                                                 Icon(
                                                     imageVector = Icons.Default.AccessTime,
-                                                    contentDescription = null,
-                                                    tint = colors.onAccent,
-                                                    modifier = Modifier.size(12.dp)
+                                                    contentDescription = "Requested timeslot",
+                                                    tint = colors.accent,
+                                                    modifier = Modifier.size(13.dp)
                                                 )
-                                                Spacer(modifier = Modifier.width(3.dp))
                                                 Text(
-                                                    text = "ETA",
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    color = colors.onAccent
+                                                    text = "Requested ${win.label ?: "${win.startTime} - ${win.endTime}"}",
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = colors.onHeroPrimary
                                                 )
                                             }
-                                            Text(
-                                                text = nextEtaText,
-                                                fontSize = 16.sp,
-                                                fontWeight = FontWeight.Black,
-                                                color = colors.onAccent
-                                            )
                                         }
                                     }
+
+                                    LinearProgressIndicator(
+                                        progress = { paceStats.percentComplete },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(6.dp)
+                                            .clip(CircleShape),
+                                        color = colors.onHeroPrimary,
+                                        trackColor = colors.onHeroPrimary.copy(alpha = 0.2f)
+                                    )
                                 }
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(14.dp))
-                        LinearProgressIndicator(
-                            progress = { paceStats.percentComplete },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(6.dp)
-                                .clip(RoundedCornerShape(3.dp)),
-                            color = colors.accent,
-                            trackColor = colors.heroCardContainer
-                        )
-
-                        Spacer(modifier = Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            Text(
-                                text = "${paceStats.completedStops} of ${paceStats.totalStops} completed",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.onHeroMuted
-                            )
-                            Text(
-                                text = "${(paceStats.percentComplete * 100).toInt()}%",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.accent,
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-
-                        Spacer(modifier = Modifier.height(14.dp))
-
-                        // Thumb-Zone Action Row: Open Route + Prominent Mark Done for Next Stop
-                        if (nextStop != null) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            Button(
+                                onClick = onNavigateToRoute,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("continue_route_button"),
+                                shape = CircleShape,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = colors.accent,
+                                    contentColor = colors.onAccent
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
                             ) {
-                                Button(
-                                    onClick = onNavigateToRoute,
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(52.dp)
-                                        .testTag("continue_route_button"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = colors.accent,
-                                        contentColor = colors.onAccent
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 10.dp)
-                                ) {
-                                    Text(
-                                        text = "Open Route",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 14.sp,
-                                        maxLines = 1
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowForward,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
+                                Text(
+                                    text = "Open Route",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1
+                                )
+                            }
 
-                                Button(
-                                    onClick = {
-                                        haptics.onMarkDoneClick(nextStop.delivered)
-                                        viewModel.markStopDelivered(nextStop.id)
-                                    },
-                                    modifier = Modifier
-                                        .weight(1.05f)
-                                        .height(52.dp)
-                                        .testTag("home_active_card_mark_done_button"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = colors.deliveredAccent,
-                                        contentColor = colors.onDelivered
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Check,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "Mark Done",
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 14.sp,
-                                        maxLines = 1
-                                    )
-                                }
+                            OutlinedButton(
+                                onClick = onSaveRoute,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("home_save_route_button"),
+                                shape = CircleShape,
+                                border = BorderStroke(1.2.dp, colors.onHeroPrimary.copy(alpha = 0.72f)),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color.Transparent,
+                                    contentColor = colors.onHeroPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp)
+                            ) {
+                                Text(
+                                    text = "Save",
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -399,15 +380,15 @@ fun HomeScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("start_new_route_card"),
-                    shape = RoundedCornerShape(18.dp),
-                    border = BorderStroke(1.dp, colors.accent.copy(alpha = 0.28f)),
-                    shadowElevation = 2.dp
+                    shape = RoundedCornerShape(20.dp),
+                    color = colors.heroCardBg,
+                    shadowElevation = 3.dp
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(
-                                Brush.linearGradient(
+                                Brush.verticalGradient(
                                     colors = listOf(colors.heroCardBg, colors.heroCardContainer)
                                 )
                             )
@@ -421,40 +402,30 @@ fun HomeScreen(
                         ) {
                             Text(
                                 text = "START A NEW ROUTE",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = colors.accent,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                letterSpacing = 1.sp
+                                letterSpacing = 0.9.sp,
+                                color = colors.onHeroPrimary.copy(alpha = 0.9f)
                             )
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(colors.accent.copy(alpha = 0.16f)),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.PictureAsPdf,
-                                    contentDescription = "New Route PDF",
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
+                            UniformStatusPill(
+                                text = "Ready",
+                                containerColor = colors.accent,
+                                contentColor = colors.onAccent
+                            )
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(
-                                text = "Import Your Next Route PDF or Photos",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = colors.onHeroPrimary,
-                                fontWeight = FontWeight.Bold
+                                text = "Plan Today's Deliveries",
+                                fontSize = 21.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = colors.onHeroPrimary
                             )
                             Text(
-                                text = "Import a route PDF or snap photos of a PC screen or printed route summary to map stops, check live traffic, and start tracking.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.onHeroMuted,
+                                text = "Upload a PDF route sheet, snap sheet photos, or drop pins manually.",
                                 fontSize = 13.sp,
-                                lineHeight = 18.sp
+                                lineHeight = 18.sp,
+                                color = colors.onHeroMuted
                             )
                         }
 
@@ -466,223 +437,86 @@ fun HomeScreen(
                                 onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 56.dp)
+                                    .height(48.dp)
                                     .testTag("home_import_new_route_pdf_button"),
-                                shape = RoundedCornerShape(12.dp),
+                                shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.accent,
                                     contentColor = colors.onAccent
                                 ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.UploadFile,
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(imageVector = Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(17.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Import New Route PDF",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    lineHeight = 16.sp,
-                                    maxLines = 2
-                                )
+                                Text("Upload PDF", fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1)
                             }
 
                             OutlinedButton(
                                 onClick = { viewModel.openCameraCaptureDialog() },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 56.dp)
+                                    .height(48.dp)
                                     .testTag("home_import_route_camera_button"),
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.2.dp, colors.accent.copy(alpha = 0.75f)),
-                                colors = ButtonDefaults.outlinedButtonColors(
-                                    containerColor = colors.heroCardBg.copy(alpha = 0.55f),
-                                    contentColor = colors.onHeroPrimary
-                                ),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                shape = CircleShape,
+                                border = BorderStroke(1.2.dp, colors.onHeroPrimary.copy(alpha = 0.72f)),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.onHeroPrimary),
+                                contentPadding = PaddingValues(horizontal = 10.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.PhotoCamera,
-                                    contentDescription = null,
-                                    tint = colors.accent,
-                                    modifier = Modifier.size(18.dp)
-                                )
+                                Icon(imageVector = Icons.Default.PhotoCamera, contentDescription = null, tint = colors.accent, modifier = Modifier.size(17.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(
-                                    text = "Scan Route Photos",
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    lineHeight = 16.sp,
-                                    maxLines = 2
-                                )
+                                Text("Camera Scan", fontWeight = FontWeight.SemiBold, fontSize = 13.sp, maxLines = 1)
                             }
                         }
-
-                        // Build Custom Route / Add Deliveries Manually
-                        Button(
-                            onClick = {
-                                viewModel.createEmptyCustomRoute()
-                                showAddDeliveryModal = true
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 52.dp)
-                                .testTag("home_create_custom_route_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = colors.heroCardContainer,
-                                contentColor = colors.onHeroPrimary
-                            ),
-                            border = BorderStroke(1.2.dp, colors.accent.copy(alpha = 0.5f))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.AddLocationAlt,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Add Deliveries / Pin on Map (No Manifest)",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .defaultMinSize(minHeight = 48.dp)
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(colors.heroCardBg.copy(alpha = 0.42f))
-                                .clickable { onNavigateToImport() }
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                                .testTag("home_open_manifest_import_button"),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Description,
-                                contentDescription = null,
-                                tint = colors.accent,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = "Or paste manifest text in Import",
-                                color = colors.onHeroMuted,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
                     }
                 }
             }
         }
 
-        // Quick Actions Row
+        // Quick Actions Section (3 crisp tiles matching screenshot)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                OutlinedButton(
-                    onClick = onNavigateToImport,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .testTag("action_import_manifest"),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brandPrimary)
-                ) {
-                    Icon(imageVector = Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "Import Manifest", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                }
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Quick actions",
+                    fontSize = 19.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = colors.textPrimary
+                )
 
-                OutlinedButton(
-                    onClick = onNavigateToHistory,
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(52.dp)
-                        .testTag("action_route_history"),
-                    shape = RoundedCornerShape(12.dp),
-                    border = BorderStroke(1.dp, colors.borderSubtle),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brandPrimary)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(imageVector = Icons.Default.History, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(text = "Past Routes", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                    HomeQuickActionTile(
+                        title = "Upload\nPDF",
+                        icon = Icons.Default.PictureAsPdf,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("action_import_manifest"),
+                        onClick = { pdfPickerLauncher.launch(arrayOf("application/pdf")) }
+                    )
+                    HomeQuickActionTile(
+                        title = "Camera\nScan",
+                        icon = Icons.Default.PhotoCamera,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_quick_camera_scan_button"),
+                        onClick = { viewModel.openCameraCaptureDialog() }
+                    )
+                    HomeQuickActionTile(
+                        title = "Add Stop",
+                        icon = Icons.Default.AddLocationAlt,
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("home_create_custom_route_button"),
+                        onClick = {
+                            showAddDeliveryModal = true
+                        }
+                    )
                 }
             }
         }
 
-        // Stats Dashboard Grid
-        item {
-            Text(
-                text = "TODAY'S SHIFT SUMMARY",
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.textMuted,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.8.sp
-            )
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Card(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                    border = BorderStroke(1.dp, colors.borderSubtle)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(imageVector = Icons.Default.CheckCircle, contentDescription = null, tint = colors.deliveredAccent, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Completed", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${paceStats.completedStops} / ${paceStats.totalStops}",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
-                        )
-                    }
-                }
-
-                Card(
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                    border = BorderStroke(1.dp, colors.borderSubtle)
-                ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(imageVector = Icons.Default.Speed, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(text = "Driver Pace", style = MaterialTheme.typography.labelSmall, color = colors.textMuted)
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = "${paceStats.stopsPerHour} / hr",
-                            style = MaterialTheme.typography.titleLarge,
-                            fontWeight = FontWeight.Bold,
-                            color = colors.textPrimary
-                        )
-                    }
-                }
-            }
-        }
-
-        // Recent Routes Section
+        // Recent Completed Routes Section
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -690,23 +524,22 @@ fun HomeScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "RECENT DELIVERY RUNS",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.textMuted,
+                    text = "Recent Completed Routes",
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.8.sp
+                    color = colors.textPrimary
                 )
                 Box(
                     modifier = Modifier
                         .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
                         .clickable { onNavigateToHistory() }
-                        .padding(horizontal = 8.dp),
+                        .padding(horizontal = 10.dp),
                     contentAlignment = Alignment.CenterEnd
                 ) {
                     Text(
                         text = "See All",
-                        style = MaterialTheme.typography.labelSmall,
+                        fontSize = 12.5.sp,
                         color = colors.brandPrimary,
                         fontWeight = FontWeight.Bold
                     )
@@ -716,83 +549,77 @@ fun HomeScreen(
 
         if (savedRoutes.isEmpty()) {
             item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("home_empty_recent_routes_card"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                    border = BorderStroke(1.dp, colors.borderSubtle)
+                UniformCard(
+                    modifier = Modifier.testTag("home_empty_recent_routes_card"),
+                    contentPadding = PaddingValues(16.dp)
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.History,
-                            contentDescription = null,
-                            tint = colors.textMuted,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(colors.accentContainer),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.History,
+                                contentDescription = null,
+                                tint = colors.onAccentContainer,
+                                modifier = Modifier.size(19.dp)
+                            )
+                        }
                         Text(
-                            text = "No completed runs yet. Finished routes will appear here.",
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = "Completed and saved routes appear here for quick replay.",
+                            fontSize = 13.sp,
                             color = colors.textMuted,
-                            fontSize = 13.sp
+                            lineHeight = 18.sp
                         )
                     }
                 }
             }
         } else {
             items(savedRoutes.take(3), key = { it.id }) { route ->
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable {
-                            viewModel.loadSavedRouteAsActive(route)
-                            onNavigateToRoute()
-                        },
-                    shape = RoundedCornerShape(12.dp),
-                    colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-                    border = BorderStroke(1.dp, colors.borderSubtle)
+                val deliveredCount = route.stops.count { it.delivered }
+                UniformCard(
+                    modifier = Modifier.clickable {
+                        viewModel.loadSavedRouteAsActive(route)
+                        onNavigateToRoute()
+                    },
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp)
                 ) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = route.name,
-                                style = MaterialTheme.typography.titleMedium,
+                                fontSize = 15.5.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = colors.textPrimary
+                                color = colors.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "${route.stops.size} stops · ${route.savedAt}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = colors.textMuted
+                                text = "$deliveredCount/${route.stops.size} stops · ${route.savedAt}",
+                                fontSize = 12.sp,
+                                color = colors.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
 
-                        Box(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(6.dp))
-                                .background(colors.accentContainer)
-                                .padding(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Text(
-                                text = RoutingService.formatDistance(route.distanceMeters),
-                                color = colors.onAccentContainer,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 12.sp
-                            )
-                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        UniformStatusPill(
+                            text = RoutingService.formatDistance(route.distanceMeters),
+                            containerColor = colors.accentContainer,
+                            contentColor = colors.onAccentContainer
+                        )
                     }
                 }
             }
@@ -802,9 +629,13 @@ fun HomeScreen(
     if (showAddDeliveryModal) {
         AddDeliveryDialog(
             initialIsRolledOrder = false,
-            existingStopsCount = activeDraft?.stops?.size ?: 0,
+            existingStopsCount = 0,
             onDismiss = { showAddDeliveryModal = false },
             onConfirmAdd = { name, addr, phone, sTime, eTime, notes, isRolled, lat, lon ->
+                val routeTitle = name.trim().ifBlank { addr.trim() }
+                    .takeIf { it.isNotBlank() }
+                    ?.let { label -> "Single Drop: ${label.take(26)}" }
+                viewModel.createEmptyCustomRoute(routeName = routeTitle)
                 viewModel.addDeliveryStop(
                     name = name,
                     address = addr,
@@ -823,3 +654,55 @@ fun HomeScreen(
     }
 }
 
+@Composable
+private fun HomeQuickActionTile(
+    title: String,
+    icon: ImageVector,
+    modifier: Modifier = Modifier,
+    onClick: () -> Unit
+) {
+    val colors = RouteTheme.colors
+    Surface(
+        onClick = onClick,
+        modifier = modifier
+            .heightIn(min = 84.dp)
+            .defaultMinSize(minHeight = 84.dp),
+        shape = RoundedCornerShape(16.dp),
+        color = colors.cardSurface,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        shadowElevation = 1.dp
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 12.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(CircleShape)
+                    .background(colors.accentContainer.copy(alpha = 0.65f)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = colors.brandPrimary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = title,
+                fontSize = 13.5.sp,
+                lineHeight = 16.sp,
+                fontWeight = FontWeight.Bold,
+                color = colors.textPrimary,
+                textAlign = TextAlign.Center,
+                maxLines = 2
+            )
+        }
+    }
+}

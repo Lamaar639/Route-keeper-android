@@ -10,6 +10,22 @@ import org.junit.Test
 class RouteVideoExporterTest {
 
     @Test
+    fun `computeTotalFrameCount and presentation timestamps match selected durationSeconds`() {
+        val frames10 = RouteVideoExporter.computeTotalFrameCount(10)
+        val frames40 = RouteVideoExporter.computeTotalFrameCount(40)
+        val frames60 = RouteVideoExporter.computeTotalFrameCount(60)
+
+        assertEquals(200, frames10)
+        assertEquals(800, frames40)
+        assertEquals(1200, frames60)
+
+        assertEquals(0L, RouteVideoExporter.computeFramePresentationTimeNs(0))
+        assertEquals(10_000_000_000L, RouteVideoExporter.computeFramePresentationTimeNs(frames10))
+        assertEquals(40_000_000_000L, RouteVideoExporter.computeFramePresentationTimeNs(frames40))
+        assertEquals(60_000_000_000L, RouteVideoExporter.computeFramePresentationTimeNs(frames60))
+    }
+
+    @Test
     fun `buildCameraAndTilePlan covers full viewport with bounded OSM tiles for overview mode`() {
         val settings = VideoExportSettings(
             aspectRatio = "9:16",
@@ -58,7 +74,7 @@ class RouteVideoExporterTest {
     }
 
     @Test
-    fun `buildCameraAndTilePlan covers full route path within tile budget in dynamic-follow mode`() {
+    fun `buildCameraAndTilePlan locks cockpit followZoom near 17 and bounds tiles`() {
         val settings = VideoExportSettings(
             aspectRatio = "16:9",
             resolution = "1080p",
@@ -89,11 +105,79 @@ class RouteVideoExporterTest {
         )
 
         assertTrue(plan.tileCoords.isNotEmpty())
-        assertTrue(plan.followTileZoom >= plan.overviewTileZoom)
-        assertTrue(plan.tileCoords.any { it.z == plan.followTileZoom })
-        assertTrue("Expected ancestor fallback tiles for patchy networks", plan.tileCoords.any { it.z == plan.overviewTileZoom })
-        // Sanity check: even over long multi-mile route, tile budget stays bounded
-        assertTrue(plan.tileCoords.size <= 120)
+        assertTrue("Expected followZoom around 17, got ${plan.followZoom}", plan.followZoom >= 16.8)
+        assertEquals(17, plan.followTileZoom)
+        assertTrue(plan.followTileZoom > plan.overviewTileZoom)
+        assertTrue(plan.tileCoords.any { it.z == 17 })
+        assertTrue("Expected overview fallback tiles", plan.tileCoords.any { it.z == plan.overviewTileZoom })
+        assertTrue("Tile budget must remain bounded (<= 280)", plan.tileCoords.size <= 280)
+    }
+
+    @Test
+    fun `computeVideoCameraState transitions overview to zoom-17 tracking and back to overview`() {
+        val settings = VideoExportSettings(
+            aspectRatio = "9:16",
+            resolution = "1080p",
+            cameraMode = "dynamic-follow"
+        )
+        val layout = RouteVideoExporter.computeViewportLayout(1080, 1920, settings)
+        val points = (0..10).map { step ->
+            Coordinate(53.940 + step * 0.004, -1.100 + step * 0.005)
+        }
+        val track = RouteVideoExporter.buildPlannedSimulationTrack(points, speedLimitMph = 30f)
+        val plan = RouteVideoExporter.buildCameraAndTilePlan(
+            allPoints = points,
+            track = track,
+            layout = layout,
+            cameraMode = "dynamic-follow"
+        )
+
+        val intro = RouteVideoExporter.computeVideoCameraState(0.04f, "dynamic-follow", plan, track)
+        val zoomingIn = RouteVideoExporter.computeVideoCameraState(0.13f, "dynamic-follow", plan, track)
+        val midStart = RouteVideoExporter.computeVideoCameraState(0.25f, "dynamic-follow", plan, track)
+        val midEnd = RouteVideoExporter.computeVideoCameraState(0.75f, "dynamic-follow", plan, track)
+        val zoomingOut = RouteVideoExporter.computeVideoCameraState(0.87f, "dynamic-follow", plan, track)
+        val outro = RouteVideoExporter.computeVideoCameraState(0.96f, "dynamic-follow", plan, track)
+
+        // Phase 1: Overview intro
+        assertEquals(plan.overviewZoom, intro.viewZoom, 0.001)
+        assertEquals(plan.overviewCenter.latitude, intro.centerLat, 0.0001)
+        assertEquals(0f, intro.trackFraction, 0.001f)
+
+        // Phase 2: Zooming into start of route
+        assertTrue(zoomingIn.viewZoom > plan.overviewZoom && zoomingIn.viewZoom < plan.followZoom)
+        assertEquals(0f, zoomingIn.trackFraction, 0.001f)
+
+        // Phase 3: Tracking van along route at ~zoom 17
+        assertEquals(plan.followZoom, midStart.viewZoom, 0.001)
+        assertEquals(17, midStart.tileZoom)
+        assertEquals(plan.followZoom, midEnd.viewZoom, 0.001)
+        assertTrue(midEnd.trackFraction > midStart.trackFraction)
+        assertTrue(midEnd.centerLat > midStart.centerLat)
+        assertTrue(midEnd.centerLon > midStart.centerLon)
+
+        // Phase 4: Zooming out at end of route
+        assertTrue(zoomingOut.viewZoom > plan.overviewZoom && zoomingOut.viewZoom < plan.followZoom)
+        assertEquals(1f, zoomingOut.trackFraction, 0.001f)
+
+        // Phase 5: Overview outro showing entire completed route
+        assertEquals(plan.overviewZoom, outro.viewZoom, 0.001)
+        assertEquals(plan.overviewCenter.latitude, outro.centerLat, 0.0001)
+        assertEquals(1f, outro.trackFraction, 0.001f)
+    }
+
+    @Test
+    fun `buildPlannedSimulationTrack densifies long road segments for smooth cockpit travel`() {
+        val sparseRoute = listOf(
+            Coordinate(53.9400, -1.1000),
+            Coordinate(53.9550, -1.0800),
+            Coordinate(53.9700, -1.0600)
+        )
+        val simTrack = RouteVideoExporter.buildPlannedSimulationTrack(sparseRoute, speedLimitMph = 30f)
+
+        assertTrue("Expected densified simulation breadcrumbs (> 40)", simTrack.size > 40)
+        assertEquals(sparseRoute.first().latitude, simTrack.first().latitude, 0.00001)
+        assertEquals(sparseRoute.last().latitude, simTrack.last().latitude, 0.00001)
     }
 
     @Test

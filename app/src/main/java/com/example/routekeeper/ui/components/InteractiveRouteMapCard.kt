@@ -858,19 +858,20 @@ fun StopLocationMapCard(
         }
     }
 
-    Card(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("stop_detail_location_map_card"),
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = colors.cardSurface),
-        border = BorderStroke(1.dp, colors.borderSubtle)
+        shape = RoundedCornerShape(18.dp),
+        color = colors.cardSurface,
+        border = BorderStroke(1.dp, colors.borderSubtle),
+        shadowElevation = 1.dp
     ) {
         Column {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(236.dp)
+                    .height(228.dp)
             ) {
                 InteractiveMapViewport(
                     stops = allStops.ifEmpty { listOf(stop) },
@@ -886,6 +887,7 @@ fun StopLocationMapCard(
                     isFullscreen = false,
                     lowDetailMap = lowDetailMap,
                     showBottomRoutingStatus = false,
+                    showDefaultTopControls = false,
                     onUpdateCamera = { newCenter, newZoom ->
                         centerCoord = newCenter
                         zoomLevel = newZoom
@@ -909,6 +911,65 @@ fun StopLocationMapCard(
                     onRetryRoadRoute = {},
                     onSizeChanged = { viewportSize = it }
                 )
+
+                // Single top-right floating dark-pine Locate / Navigate pill (matches Screenshot 5 cleanly)
+                Surface(
+                    onClick = {
+                        if (hasPin) onNavigateStop() else onRetryLocate()
+                    },
+                    shape = CircleShape,
+                    color = colors.heroCardBg,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(10.dp)
+                        .defaultMinSize(minHeight = 44.dp)
+                        .testTag("stop_detail_map_locate_pill")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = null,
+                            tint = colors.onHeroPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (hasPin) "Locate / Navigate" else "Locate Pin",
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.onHeroPrimary
+                        )
+                        Icon(
+                            imageVector = Icons.Default.Directions,
+                            contentDescription = null,
+                            tint = colors.accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    }
+                }
+
+                // Bottom-left subtle fullscreen trigger
+                IconButton(
+                    onClick = { isFullscreen = true },
+                    modifier = Modifier
+                        .align(Alignment.BottomStart)
+                        .padding(10.dp)
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(colors.cardSurface.copy(alpha = 0.92f))
+                        .border(1.dp, colors.borderSubtle, CircleShape)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Fullscreen,
+                        contentDescription = "Expand Map Fullscreen",
+                        tint = colors.brandPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
 
                 if (!hasPin) {
                     Box(
@@ -936,7 +997,7 @@ fun StopLocationMapCard(
                             )
                             OutlinedButton(
                                 onClick = onRetryLocate,
-                                shape = RoundedCornerShape(10.dp),
+                                shape = CircleShape,
                                 border = BorderStroke(1.dp, colors.brandPrimary),
                                 modifier = Modifier
                                     .defaultMinSize(minHeight = 48.dp)
@@ -953,53 +1014,6 @@ fun StopLocationMapCard(
                             }
                         }
                     }
-                }
-            }
-
-            // Compact location coordinates & focus footer
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(colors.cardSurface)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.LocationOn,
-                        contentDescription = null,
-                        tint = if (hasPin) colors.brandPrimary else colors.dangerAccent,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = if (hasPin) {
-                            "${"%.5f".format(stop.latitude)}, ${"%.5f".format(stop.longitude)} · ${stop.geocodedBy ?: "Pin Verified"}"
-                        } else {
-                            "Pin missing — tap Locate or edit address below"
-                        },
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = colors.textMuted,
-                        maxLines = 1
-                    )
-                }
-
-                if (hasPin) {
-                    Text(
-                        text = "Open Nav",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = colors.brandPrimary,
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable { onNavigateStop() }
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                    )
                 }
             }
         }
@@ -1064,6 +1078,7 @@ internal fun InteractiveMapViewport(
     lowDetailMap: Boolean = false,
     pulsingStopId: String? = null,
     showBottomRoutingStatus: Boolean = true,
+    showDefaultTopControls: Boolean = true,
     startStop: DeliveryStop? = null,
     endStop: DeliveryStop? = null,
     onUpdateCamera: (Coordinate, Float) -> Unit,
@@ -1664,7 +1679,7 @@ internal fun InteractiveMapViewport(
             drawDepotMarker(endStop, "E", Color(0xFF4338CA))
         }
 
-        // Top-left Status Badge (Zoom + Interaction hint + Low Detail badge)
+        // Top-left Status Badge (Interaction hint + Low Detail badge)
         Box(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -1677,9 +1692,9 @@ internal fun InteractiveMapViewport(
         ) {
             Text(
                 text = if (lowDetailMap) {
-                    "Z${clampedZoom.roundToInt()} · Low Detail (Battery Saver)"
+                    "Low Detail (Battery Saver)"
                 } else {
-                    "Z${clampedZoom.roundToInt()} · Drag & Pinch · Tap Pin"
+                    "Drag & Pinch · Tap Pin"
                 },
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
@@ -1743,45 +1758,61 @@ internal fun InteractiveMapViewport(
             }
         }
 
-        // Top-right Fullscreen + Fit All Controls
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(8.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            IconButton(
-                onClick = onFitAll,
+        // Top-right fit-bounds pill + Fullscreen Controls
+        if (showDefaultTopControls) {
+            Row(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(colors.cardSurface.copy(alpha = 0.94f))
-                    .border(1.dp, colors.borderSubtle, CircleShape)
-                    .testTag("map_fit_all_button")
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Default.CenterFocusStrong,
-                    contentDescription = "Fit All Drops",
-                    tint = colors.brandPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
+                Surface(
+                    onClick = onFitAll,
+                    shape = RoundedCornerShape(10.dp),
+                    color = colors.cardSurface.copy(alpha = 0.95f),
+                    border = BorderStroke(1.dp, colors.borderSubtle),
+                    shadowElevation = 2.dp,
+                    modifier = Modifier
+                        .defaultMinSize(minHeight = 40.dp)
+                        .testTag("map_fit_all_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CenterFocusStrong,
+                            contentDescription = "Fit All Drops",
+                            tint = colors.brandPrimary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "fit-bounds",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = colors.brandPrimary
+                        )
+                    }
+                }
 
-            IconButton(
-                onClick = onToggleFullscreen,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(colors.cardSurface.copy(alpha = 0.94f))
-                    .border(1.dp, colors.borderSubtle, CircleShape)
-                    .testTag("map_fullscreen_toggle_button")
-            ) {
-                Icon(
-                    imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                    contentDescription = if (isFullscreen) "Exit Fullscreen Map" else "Expand Map Fullscreen",
-                    tint = colors.brandPrimary,
-                    modifier = Modifier.size(20.dp)
-                )
+                IconButton(
+                    onClick = onToggleFullscreen,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(colors.cardSurface.copy(alpha = 0.95f))
+                        .border(1.dp, colors.borderSubtle, CircleShape)
+                        .testTag("map_fullscreen_toggle_button")
+                ) {
+                    Icon(
+                        imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                        contentDescription = if (isFullscreen) "Exit Fullscreen Map" else "Expand Map Fullscreen",
+                        tint = colors.brandPrimary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
         }
 
@@ -1993,24 +2024,24 @@ private fun SelectedMapDropDetailCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(CircleShape)
                         .background(colors.slotCardBg)
-                        .border(1.dp, colors.slotCardBorder, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 8.dp, vertical = 5.dp),
+                        .border(1.dp, colors.slotCardBorder.copy(alpha = 0.6f), CircleShape)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             imageVector = Icons.Default.AccessTime,
-                            contentDescription = null,
+                            contentDescription = "Requested timeslot",
                             tint = colors.slotCardAccent,
                             modifier = Modifier.size(13.dp)
                         )
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = "Slot: ${win.label ?: "${win.startTime} – ${win.endTime}"}",
-                            fontSize = 12.sp,
+                            text = "Requested: ${win.label ?: "${win.startTime} – ${win.endTime}"}",
+                            fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
                             color = colors.slotCardText
                         )
@@ -2031,11 +2062,10 @@ private fun SelectedMapDropDetailCard(
             ) {
                 OutlinedButton(
                     onClick = onOpenDetail,
-                    modifier = Modifier
-                        .height(50.dp),
-                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.height(48.dp),
+                    shape = CircleShape,
                     border = BorderStroke(1.dp, colors.borderSubtle),
-                    contentPadding = PaddingValues(horizontal = 10.dp)
+                    contentPadding = PaddingValues(horizontal = 12.dp)
                 ) {
                     Icon(imageVector = Icons.Default.OpenInNew, contentDescription = "Details", tint = colors.brandPrimary, modifier = Modifier.size(16.dp))
                 }
@@ -2044,8 +2074,8 @@ private fun SelectedMapDropDetailCard(
                     onClick = onNavigate,
                     modifier = Modifier
                         .weight(1f)
-                        .height(50.dp),
-                    shape = RoundedCornerShape(10.dp),
+                        .height(48.dp),
+                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (isNavigating) colors.navAccent else colors.brandPrimary,
                         contentColor = if (isNavigating) Color.White else colors.onBrandPrimary
@@ -2061,8 +2091,8 @@ private fun SelectedMapDropDetailCard(
                     onClick = onToggleDelivered,
                     modifier = Modifier
                         .weight(1f)
-                        .height(50.dp),
-                    shape = RoundedCornerShape(10.dp),
+                        .height(48.dp),
+                    shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = if (stop.delivered) colors.deliveredBg else colors.deliveredAccent,
                         contentColor = if (stop.delivered) colors.deliveredAccent else colors.onDelivered

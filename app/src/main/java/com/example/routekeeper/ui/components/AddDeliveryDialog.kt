@@ -13,15 +13,13 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -34,12 +32,9 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AddLocationAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Info
-import androidx.compose.material.icons.filled.LocalShipping
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Notes
@@ -49,25 +44,18 @@ import androidx.compose.material.icons.filled.Replay
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -86,18 +74,12 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.routekeeper.data.model.DeliveryStop
 import com.example.routekeeper.data.service.RoutingService
 import com.example.routekeeper.ui.theme.RouteTheme
 import kotlinx.coroutines.launch
 
 /**
- * Interactive Dialog to add a delivery stop to a route manually or extra rolled orders
- * Supports:
- * - Address typing with automatic geocoding
- * - Tap-on-map Leaflet pin picker with reverse geocoding
- * - Delivery timeslot selection (presets + custom)
- * - Rolled Order toggle for failed stops from earlier drivers
+ * Interactive Dialog to add a delivery stop to a route manually or extra rolled orders.
  */
 @Composable
 fun AddDeliveryDialog(
@@ -126,13 +108,11 @@ fun AddDeliveryDialog(
     var notes by remember { mutableStateOf("") }
     var isRolledOrder by remember { mutableStateOf(initialIsRolledOrder) }
 
-    // Map pin state
     var isMapPickerOpen by remember { mutableStateOf(false) }
     var pinnedLat by remember { mutableStateOf<Double?>(null) }
     var pinnedLon by remember { mutableStateOf<Double?>(null) }
     var isReverseGeocoding by remember { mutableStateOf(false) }
 
-    // Timeslot state
     val timePresets = listOf(
         "Anytime" to (null to null),
         "08:00 - 09:00" to ("08:00" to "09:00"),
@@ -156,18 +136,18 @@ fun AddDeliveryDialog(
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth(0.95f)
-                .heightIn(max = 700.dp)
-                .clip(RoundedCornerShape(20.dp))
+                .fillMaxWidth(0.94f)
+                .heightIn(max = 720.dp)
+                .clip(RoundedCornerShape(24.dp))
                 .testTag("add_delivery_dialog"),
-            color = colors.cardSurface,
-            tonalElevation = 6.dp,
+            color = colors.canvasBg,
+            tonalElevation = 8.dp,
             border = BorderStroke(1.dp, colors.borderSubtle)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp)
+                    .padding(18.dp)
             ) {
                 // Header
                 Row(
@@ -178,23 +158,25 @@ fun AddDeliveryDialog(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(
                             modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(if (isRolledOrder) Color(0xFFF59E0B).copy(alpha = 0.2f) else colors.brandPrimary.copy(alpha = 0.15f)),
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(
+                                    if (isRolledOrder) colors.warningAccent else colors.heroCardBg
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = if (isRolledOrder) Icons.Default.Replay else Icons.Default.AddLocationAlt,
                                 contentDescription = null,
-                                tint = if (isRolledOrder) Color(0xFFD97706) else colors.brandPrimary,
-                                modifier = Modifier.size(20.dp)
+                                tint = if (isRolledOrder) Color.White else colors.onHeroPrimary,
+                                modifier = Modifier.size(22.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(12.dp))
                         Column {
                             Text(
                                 text = if (isRolledOrder) "Add Rolled Order" else "Add Delivery Stop",
-                                style = MaterialTheme.typography.titleMedium,
+                                fontSize = 18.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = colors.textPrimary
                             )
@@ -208,9 +190,11 @@ fun AddDeliveryDialog(
 
                     IconButton(
                         onClick = onDismiss,
-                        modifier = Modifier.size(36.dp).testTag("add_delivery_close_button")
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("add_delivery_close_button")
                     ) {
-                        Icon(imageVector = Icons.Default.Close, contentDescription = "Close", tint = colors.textMuted)
+                        Icon(imageVector = Icons.Default.Close, contentDescription = "Close", tint = colors.textPrimary)
                     }
                 }
 
@@ -221,97 +205,65 @@ fun AddDeliveryDialog(
                     modifier = Modifier
                         .weight(1f, fill = false)
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     // Rolled Order Toggle Card
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (isRolledOrder) Color(0xFFFEF3C7) else colors.canvasBg
-                        ),
-                        border = BorderStroke(
-                            1.dp,
-                            if (isRolledOrder) Color(0xFFF59E0B) else colors.borderSubtle
-                        )
+                    UniformCard(
+                        cornerRadius = 18.dp,
+                        containerColor = if (isRolledOrder) colors.warningBg else colors.cardSurface,
+                        borderColor = if (isRolledOrder) colors.warningAccent else colors.borderSubtle,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.LocalShipping,
-                                    contentDescription = null,
-                                    tint = if (isRolledOrder) Color(0xFFB45309) else colors.textMuted,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Column {
-                                    Text(
-                                        text = "Mark as Rolled Order",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
-                                        color = if (isRolledOrder) Color(0xFF92400E) else colors.textPrimary
-                                    )
-                                    Text(
-                                        text = "Failed drop carried over from earlier driver; planned into route with 'Rolled Order' badge",
-                                        fontSize = 11.sp,
-                                        color = if (isRolledOrder) Color(0xFFB45309) else colors.textMuted,
-                                        lineHeight = 14.sp
-                                    )
-                                }
-                            }
-
-                            Switch(
-                                checked = isRolledOrder,
-                                onCheckedChange = { isRolledOrder = it },
-                                modifier = Modifier.testTag("add_delivery_rolled_switch"),
-                                colors = SwitchDefaults.colors(
-                                    checkedThumbColor = Color.White,
-                                    checkedTrackColor = Color(0xFFD97706)
-                                )
-                            )
-                        }
+                        UniformSwitchRow(
+                            label = "Mark as Rolled Order",
+                            subtitle = "Failed drop carried over from earlier driver",
+                            checked = isRolledOrder,
+                            onCheckedChange = { isRolledOrder = it },
+                            switchTestTag = "add_delivery_rolled_switch"
+                        )
                     }
 
-                    // Customer / Stop Name
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        modifier = Modifier.fillMaxWidth().testTag("add_delivery_name_input"),
-                        label = { Text("Customer or Stop Name (Optional)") },
-                        placeholder = { Text(if (isRolledOrder) "e.g. Rolled Customer" else "e.g. Sarah Jenkins") },
-                        leadingIcon = {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
-                        },
-                        singleLine = true,
-                        shape = RoundedCornerShape(10.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = colors.brandPrimary,
-                            unfocusedBorderColor = colors.borderSubtle
-                        )
-                    )
+                    // Customer & Address Card
+                    UniformCard(
+                        cornerRadius = 18.dp,
+                        contentPadding = PaddingValues(14.dp)
+                    ) {
+                        UniformSectionHeader("CUSTOMER & DESTINATION")
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                    // Address / Postcode Input + Map Pin Trigger
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedTextField(
+                            value = name,
+                            onValueChange = { name = it },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("add_delivery_name_input"),
+                            label = { Text("Customer or Stop Name (Optional)") },
+                            placeholder = { Text(if (isRolledOrder) "e.g. Rolled Customer" else "e.g. Sarah Jenkins") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Person, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(18.dp))
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = colors.brandPrimary,
+                                unfocusedBorderColor = colors.borderSubtle
+                            )
+                        )
+
+                        Spacer(modifier = Modifier.height(10.dp))
+
                         OutlinedTextField(
                             value = address,
                             onValueChange = {
                                 address = it
-                                // Reset pinned lat/lon if user manually modifies address
                                 if (pinnedLat != null) {
                                     pinnedLat = null
                                     pinnedLon = null
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth().testTag("add_delivery_address_input"),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("add_delivery_address_input"),
                             label = { Text("Delivery Address or Postcode *") },
                             placeholder = { Text("e.g. 14 High St, Manchester M1 1AA") },
                             leadingIcon = {
@@ -325,24 +277,25 @@ fun AddDeliveryDialog(
                                 }
                             },
                             singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = RoundedCornerShape(14.dp),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedBorderColor = colors.brandPrimary,
                                 unfocusedBorderColor = colors.borderSubtle
                             )
                         )
 
-                        // Map Pin Drop Trigger Button
+                        Spacer(modifier = Modifier.height(10.dp))
+
                         OutlinedButton(
                             onClick = { isMapPickerOpen = !isMapPickerOpen },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(44.dp)
+                                .height(46.dp)
                                 .testTag("add_delivery_map_pick_button"),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = CircleShape,
                             border = BorderStroke(1.dp, if (pinnedLat != null) colors.deliveredAccent else colors.borderSubtle),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                containerColor = if (pinnedLat != null) colors.deliveredAccent.copy(alpha = 0.1f) else colors.canvasBg
+                                containerColor = if (pinnedLat != null) colors.deliveredBg else colors.canvasBg
                             )
                         ) {
                             Icon(
@@ -366,14 +319,13 @@ fun AddDeliveryDialog(
                             )
                         }
 
-                        // Embedded Interactive Map Picker (direct mount at full 220.dp height so WebView never initializes at 0px)
                         if (isMapPickerOpen) {
+                            Spacer(modifier = Modifier.height(8.dp))
                             Card(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .height(220.dp)
-                                    .padding(vertical = 4.dp),
-                                shape = RoundedCornerShape(12.dp),
+                                    .height(220.dp),
+                                shape = RoundedCornerShape(14.dp),
                                 border = BorderStroke(1.5.dp, colors.brandPrimary)
                             ) {
                                 Box(modifier = Modifier.fillMaxSize()) {
@@ -384,7 +336,6 @@ fun AddDeliveryDialog(
                                         onPinPlaced = { lat, lon ->
                                             pinnedLat = lat
                                             pinnedLon = lon
-                                            // Reverse geocode
                                             coroutineScope.launch {
                                                 isReverseGeocoding = true
                                                 try {
@@ -397,14 +348,13 @@ fun AddDeliveryDialog(
                                         }
                                     )
 
-                                    // Floating Instruction Badge
                                     Box(
                                         modifier = Modifier
                                             .align(Alignment.TopCenter)
                                             .padding(8.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(colors.cardSurface.copy(alpha = 0.92f))
-                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                            .clip(CircleShape)
+                                            .background(colors.cardSurface.copy(alpha = 0.94f))
+                                            .padding(horizontal = 12.dp, vertical = 4.dp)
                                     ) {
                                         Text(
                                             text = "Tap anywhere on map to drop pin",
@@ -418,43 +368,34 @@ fun AddDeliveryDialog(
                         }
                     }
 
-                    // Timeslot Section
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Default.AccessTime, contentDescription = null, tint = colors.brandPrimary, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(
-                                text = "DELIVERY TIMESLOT (BOOKED WINDOW)",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = colors.textMuted
-                            )
-                        }
+                    // Timeslot Card
+                    UniformCard(
+                        cornerRadius = 18.dp,
+                        contentPadding = PaddingValues(14.dp)
+                    ) {
+                        UniformSectionHeader("DELIVERY TIMESLOT (BOOKED WINDOW)")
+                        Spacer(modifier = Modifier.height(10.dp))
 
-                        // Presets Row
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             timePresets.forEach { (label, _) ->
-                                val selected = selectedPresetLabel == label
-                                FilterChip(
-                                    selected = selected,
+                                UniformPillOption(
+                                    label = label,
+                                    selected = selectedPresetLabel == label,
                                     onClick = { selectedPresetLabel = label },
-                                    label = { Text(label, fontSize = 11.sp, fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal) },
-                                    modifier = Modifier.height(34.dp).testTag("timeslot_chip_${label.replace(" ", "_").replace(":", "_").replace("-", "_")}"),
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = colors.brandPrimary,
-                                        selectedLabelColor = Color.White
+                                    modifier = Modifier.testTag(
+                                        "timeslot_chip_${label.replace(" ", "_").replace(":", "_").replace("-", "_")}"
                                     )
                                 )
                             }
                         }
 
-                        // Custom Start / End Time fields if "Custom"
                         if (selectedPresetLabel == "Custom") {
+                            Spacer(modifier = Modifier.height(10.dp))
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -462,58 +403,90 @@ fun AddDeliveryDialog(
                                 OutlinedTextField(
                                     value = customStartTime,
                                     onValueChange = { customStartTime = it },
-                                    modifier = Modifier.weight(1f).testTag("custom_timeslot_start_input"),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("custom_timeslot_start_input"),
                                     label = { Text("Slot Start (HH:MM)") },
                                     placeholder = { Text("09:00") },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(8.dp)
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = colors.brandPrimary,
+                                        unfocusedBorderColor = colors.borderSubtle
+                                    )
                                 )
                                 OutlinedTextField(
                                     value = customEndTime,
                                     onValueChange = { customEndTime = it },
-                                    modifier = Modifier.weight(1f).testTag("custom_timeslot_end_input"),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("custom_timeslot_end_input"),
                                     label = { Text("Slot End (HH:MM)") },
                                     placeholder = { Text("10:00") },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(8.dp)
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = colors.brandPrimary,
+                                        unfocusedBorderColor = colors.borderSubtle
+                                    )
                                 )
                             }
                         }
                     }
 
-                    // Optional Notes & Phone
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    // Optional Notes & Phone Card
+                    UniformCard(
+                        cornerRadius = 18.dp,
+                        contentPadding = PaddingValues(14.dp)
                     ) {
-                        OutlinedTextField(
-                            value = phone,
-                            onValueChange = { phone = it },
-                            modifier = Modifier.weight(1f).testTag("add_delivery_phone_input"),
-                            label = { Text("Phone (Optional)") },
-                            placeholder = { Text("07123 456789") },
-                            leadingIcon = {
-                                Icon(Icons.Default.Phone, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(8.dp)
-                        )
-                        OutlinedTextField(
-                            value = notes,
-                            onValueChange = { notes = it },
-                            modifier = Modifier.weight(1.3f).testTag("add_delivery_notes_input"),
-                            label = { Text("Notes (Optional)") },
-                            placeholder = { Text("Gate code / Porch") },
-                            leadingIcon = {
-                                Icon(Icons.Default.Notes, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(8.dp)
-                        )
+                        UniformSectionHeader("CONTACT & INSTRUCTIONS")
+                        Spacer(modifier = Modifier.height(10.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = phone,
+                                onValueChange = { phone = it },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("add_delivery_phone_input"),
+                                label = { Text("Phone (Optional)") },
+                                placeholder = { Text("07123 456789") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Phone, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = colors.brandPrimary,
+                                    unfocusedBorderColor = colors.borderSubtle
+                                )
+                            )
+                            OutlinedTextField(
+                                value = notes,
+                                onValueChange = { notes = it },
+                                modifier = Modifier
+                                    .weight(1.25f)
+                                    .testTag("add_delivery_notes_input"),
+                                label = { Text("Notes (Optional)") },
+                                placeholder = { Text("Gate code / Porch") },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Notes, contentDescription = null, tint = colors.textMuted, modifier = Modifier.size(16.dp))
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = colors.brandPrimary,
+                                    unfocusedBorderColor = colors.borderSubtle
+                                )
+                            )
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(18.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
                 // Bottom Action Buttons
                 Row(
@@ -522,11 +495,15 @@ fun AddDeliveryDialog(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        modifier = Modifier.weight(1f).height(48.dp).testTag("add_delivery_cancel_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        border = BorderStroke(1.dp, colors.borderSubtle)
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(50.dp)
+                            .testTag("add_delivery_cancel_button"),
+                        shape = CircleShape,
+                        border = BorderStroke(1.dp, colors.borderSubtle),
+                        colors = ButtonDefaults.outlinedButtonColors(containerColor = colors.cardSurface)
                     ) {
-                        Text("Cancel", color = colors.textMuted)
+                        Text("Cancel", color = colors.textMuted, fontWeight = FontWeight.SemiBold)
                     }
 
                     val canConfirm = address.isNotBlank() || pinnedLat != null
@@ -551,10 +528,13 @@ fun AddDeliveryDialog(
                             )
                         },
                         enabled = canConfirm,
-                        modifier = Modifier.weight(1.4f).height(48.dp).testTag("add_delivery_confirm_button"),
-                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .weight(1.45f)
+                            .height(50.dp)
+                            .testTag("add_delivery_confirm_button"),
+                        shape = CircleShape,
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isRolledOrder) Color(0xFFD97706) else colors.brandPrimary,
+                            containerColor = if (isRolledOrder) colors.warningAccent else colors.brandPrimary,
                             contentColor = Color.White
                         )
                     ) {
@@ -574,9 +554,6 @@ fun AddDeliveryDialog(
 
 /**
  * Lightweight interactive Leaflet map that lets the driver tap to drop a pin.
- * Uses the exact same resilient initialization pattern as LeafletWebViewViewport:
- * inlined Leaflet assets, MATCH_PARENT layout params, onPageFinished JS init,
- * ResizeObserver + onSizeChanged size invalidation, and CartoDB tile failover.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable

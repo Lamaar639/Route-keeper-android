@@ -1249,6 +1249,14 @@ class RouteViewModel(
         extractedDeparture: String?,
         manifestVerification: ManifestDropVerification? = null
     ): RouteDraft {
+        draftGeocodeJob?.cancel()
+        optimizeJob?.cancel()
+        roadRouteJob?.cancel()
+        openTrafficJob?.cancel()
+        _isOptimizing.value = false
+        _isFetchingRoadRoute.value = false
+        _isBackgroundGeocoding.value = false
+        _backgroundGeocodeProgress.value = null
         if (activeDraft.value?.isRecordingGps == true || activeDraft.value?.isAutoResumeStandby == true) {
             stopRouteTracking()
         }
@@ -1567,7 +1575,7 @@ class RouteViewModel(
                 DeliveryTimeWindow(startTime = timeslotStart.trim(), endTime = timeslotEnd.trim())
             } else null
 
-            var stop = DeliveryStop(
+            val stop = DeliveryStop(
                 id = UUID.randomUUID().toString(),
                 name = stopName,
                 phone = phone.trim(),
@@ -1583,36 +1591,46 @@ class RouteViewModel(
                 isRolledOrder = isRolledOrder
             )
 
-            // Geocode if missing coordinates
+            val targetDraftId = curDraft.id
+            repository.addDeliveryStop(stop)
+
+            // Geocode in background if missing coordinates, updating the stop immediately once located
             if (stop.latitude == null || stop.longitude == null) {
                 try {
                     val geocoded = RoutingService.geocodeStop(stop, getApplication())
                     if (geocoded.latitude != null && geocoded.longitude != null) {
-                        stop = geocoded
+                        repository.updateStopGeocodeIfDraftMatches(targetDraftId, geocoded)
+                    } else {
+                        repository.updateStopGeocodeIfDraftMatches(
+                            targetDraftId,
+                            stop.copy(geocodeStatus = GeocodeStatus.NOT_FOUND)
+                        )
                     }
                 } catch (_: Exception) {}
             }
 
-            repository.addDeliveryStop(stop)
-
             val updatedDraft = activeDraft.value
-            if (updatedDraft != null && updatedDraft.stops.size >= 2) {
-                optimizeRoute(
-                    departureTime = updatedDraft.departureStartTime,
-                    dwellMinutes = updatedDraft.defaultDwellMinutes,
-                    restStops = updatedDraft.restStopCount
-                )
-            } else if (updatedDraft != null) {
-                val scheduled = RoutingService.calculateSchedule(
-                    stops = updatedDraft.stops,
-                    departureStartTime = updatedDraft.departureStartTime,
-                    defaultDwellMinutes = updatedDraft.defaultDwellMinutes,
-                    startStop = updatedDraft.startStop,
-                    endStop = updatedDraft.endStop
-                )
-                repository.updateDraftStops(scheduled)
-                if (locatedWaypointsCount(activeDraft.value ?: updatedDraft) >= 2) {
-                    refreshRoadNavigationForCurrentDraft()
+            if (updatedDraft != null && updatedDraft.id == targetDraftId) {
+                if (updatedDraft.stops.size >= 2) {
+                    optimizeRoute(
+                        departureTime = updatedDraft.departureStartTime,
+                        dwellMinutes = updatedDraft.defaultDwellMinutes,
+                        restStops = updatedDraft.restStopCount
+                    )
+                } else {
+                    val scheduled = RoutingService.calculateSchedule(
+                        stops = updatedDraft.stops,
+                        departureStartTime = updatedDraft.departureStartTime,
+                        defaultDwellMinutes = updatedDraft.defaultDwellMinutes,
+                        startStop = updatedDraft.startStop,
+                        endStop = updatedDraft.endStop
+                    )
+                    if (activeDraft.value?.id == targetDraftId) {
+                        repository.updateDraftStops(scheduled)
+                        if (locatedWaypointsCount(activeDraft.value ?: updatedDraft) >= 2) {
+                            refreshRoadNavigationForCurrentDraft()
+                        }
+                    }
                 }
             }
         }

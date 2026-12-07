@@ -46,12 +46,9 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,7 +63,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -80,6 +76,9 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.exifinterface.media.ExifInterface
 import com.example.routekeeper.data.service.PhotoManifestExtractor
+import com.example.routekeeper.ui.components.UniformCard
+import com.example.routekeeper.ui.components.UniformSectionHeader
+import com.example.routekeeper.ui.components.UniformSwitchRow
 import com.example.routekeeper.ui.theme.RouteTheme
 import com.example.routekeeper.ui.viewmodel.CapturedRoutePhoto
 import com.example.routekeeper.ui.viewmodel.RouteViewModel
@@ -153,10 +152,10 @@ fun CameraRouteCaptureDialog(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .widthIn(max = 560.dp)
+                    .widthIn(max = 540.dp)
                     .testTag("camera_route_capture_dialog"),
-                shape = RoundedCornerShape(22.dp),
-                color = colors.cardSurface,
+                shape = RoundedCornerShape(24.dp),
+                color = colors.canvasBg,
                 border = BorderStroke(1.dp, colors.borderSubtle),
                 shadowElevation = 8.dp
             ) {
@@ -165,11 +164,7 @@ fun CameraRouteCaptureDialog(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .background(
-                                Brush.linearGradient(
-                                    colors = listOf(colors.heroCardBg, colors.heroCardContainer)
-                                )
-                            )
+                            .background(colors.heroCardBg)
                             .padding(start = 18.dp, end = 10.dp, top = 14.dp, bottom = 16.dp)
                     ) {
                         Row(
@@ -179,27 +174,27 @@ fun CameraRouteCaptureDialog(
                         ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Box(
                                     modifier = Modifier
-                                        .size(40.dp)
+                                        .size(44.dp)
                                         .clip(RoundedCornerShape(12.dp))
-                                        .background(colors.accent.copy(alpha = 0.18f)),
+                                        .background(colors.accent),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.PhotoCamera,
                                         contentDescription = null,
-                                        tint = colors.accent,
+                                        tint = colors.onAccent,
                                         modifier = Modifier.size(22.dp)
                                     )
                                 }
                                 Column {
                                     Text(
                                         text = "Camera Route Scanner",
-                                        style = MaterialTheme.typography.titleMedium,
+                                        fontSize = 18.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = colors.onHeroPrimary
                                     )
@@ -228,7 +223,7 @@ fun CameraRouteCaptureDialog(
                         Spacer(modifier = Modifier.height(10.dp))
 
                         Text(
-                            text = "Take multiple portrait or landscape photos of all pages/sections. All captured images are combined and separated cleanly into individual drops.",
+                            text = "Take multiple portrait or landscape photos of all pages. All captured images are combined and parsed cleanly into individual drops.",
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
                             color = colors.onHeroMuted
@@ -242,7 +237,7 @@ fun CameraRouteCaptureDialog(
                             .weight(weight = 1f, fill = false)
                             .verticalScroll(rememberScrollState())
                             .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // Primary Capture & Gallery Row
                         Row(
@@ -253,29 +248,29 @@ fun CameraRouteCaptureDialog(
                                 onClick = { launchCameraCapture() },
                                 modifier = Modifier
                                     .weight(1.25f)
-                                    .heightIn(min = 52.dp)
+                                    .heightIn(min = 50.dp)
                                     .testTag("camera_take_photo_button"),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = CircleShape,
                                 colors = ButtonDefaults.buttonColors(
                                     containerColor = colors.accent,
                                     contentColor = colors.onAccent
                                 ),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.AddAPhoto,
                                     contentDescription = null,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = if (photos.isEmpty()) {
                                         if (continuousMultiShot) "Take Photos" else "Take Photo"
                                     } else {
-                                        "+ Add Photo (${photos.size})"
+                                        "+ Photo (${photos.size})"
                                     },
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.5.sp,
                                     maxLines = 1
                                 )
                             }
@@ -288,12 +283,15 @@ fun CameraRouteCaptureDialog(
                                 },
                                 modifier = Modifier
                                     .weight(1f)
-                                    .heightIn(min = 52.dp)
+                                    .heightIn(min = 50.dp)
                                     .testTag("camera_pick_gallery_button"),
-                                shape = RoundedCornerShape(14.dp),
+                                shape = CircleShape,
                                 border = BorderStroke(1.dp, colors.borderSubtle),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = colors.brandPrimary),
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp)
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = colors.cardSurface,
+                                    contentColor = colors.brandPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.PhotoLibrary,
@@ -311,55 +309,32 @@ fun CameraRouteCaptureDialog(
                         }
 
                         // Continuous multi-shot toggle card
-                        Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = colors.canvasBg,
-                            border = BorderStroke(1.dp, colors.borderSubtle)
+                        UniformCard(
+                            cornerRadius = 18.dp,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Continuous Multi-Shot Camera",
-                                        fontSize = 12.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.textPrimary
-                                    )
-                                    Text(
-                                        text = if (continuousMultiShot) {
-                                            "Auto-reopens camera after each photo. Press Back/Cancel when done."
-                                        } else {
-                                            "Returns here after each photo so you can review before taking the next."
-                                        },
-                                        fontSize = 11.sp,
-                                        lineHeight = 15.sp,
-                                        color = colors.textMuted
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(8.dp))
-                                androidx.compose.material3.Switch(
-                                    checked = continuousMultiShot,
-                                    onCheckedChange = { viewModel.setContinuousMultiShotEnabled(it) },
-                                    modifier = Modifier.testTag("camera_continuous_multishot_switch")
-                                )
-                            }
+                            UniformSwitchRow(
+                                label = "Continuous Multi-Shot Camera",
+                                subtitle = if (continuousMultiShot) {
+                                    "Auto-reopens after each photo. Cancel when done."
+                                } else {
+                                    "Returns here after each photo for review."
+                                },
+                                checked = continuousMultiShot,
+                                onCheckedChange = { viewModel.setContinuousMultiShotEnabled(it) },
+                                switchTestTag = "camera_continuous_multishot_switch"
+                            )
                         }
 
                         AnimatedVisibility(visible = cameraError != null) {
-                            Card(
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = colors.dangerBg),
-                                border = BorderStroke(1.dp, colors.dangerBorder)
+                            UniformCard(
+                                cornerRadius = 18.dp,
+                                containerColor = colors.dangerBg,
+                                borderColor = colors.dangerBorder,
+                                contentPadding = PaddingValues(12.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
@@ -380,31 +355,19 @@ fun CameraRouteCaptureDialog(
                         }
 
                         if (photos.isEmpty()) {
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("camera_empty_guide_card"),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(containerColor = colors.canvasBg),
-                                border = BorderStroke(1.dp, colors.borderSubtle)
+                            UniformCard(
+                                modifier = Modifier.testTag("camera_empty_guide_card"),
+                                cornerRadius = 18.dp,
+                                contentPadding = PaddingValues(14.dp)
                             ) {
-                                Column(
-                                    modifier = Modifier.padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text(
-                                        text = "Tips for multi-photo capture",
-                                        style = MaterialTheme.typography.labelLarge,
-                                        fontWeight = FontWeight.Bold,
-                                        color = colors.brandPrimary
-                                    )
-                                    Text(
-                                        text = "• Take landscape shots for wide PC monitors or portrait shots for tall sheets.\n• Overlap top/bottom edges slightly so split stops stitch seamlessly.\n• Photos can be taken in any order — drops are reordered automatically.",
-                                        fontSize = 12.sp,
-                                        lineHeight = 18.sp,
-                                        color = colors.textMuted
-                                    )
-                                }
+                                UniformSectionHeader("TIPS FOR MULTI-PHOTO CAPTURE")
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = "• Take landscape shots for wide monitors or portrait shots for tall sheets.\n• Overlap top and bottom edges slightly so split stops stitch cleanly.\n• Photos can be captured in any order.",
+                                    fontSize = 12.sp,
+                                    lineHeight = 18.sp,
+                                    color = colors.textMuted
+                                )
                             }
                         } else {
                             Row(
@@ -422,19 +385,14 @@ fun CameraRouteCaptureDialog(
                                         tint = colors.deliveredAccent,
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    Text(
-                                        text = "${photos.size} PHOTO${if (photos.size == 1) "" else "S"} QUEUED",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        color = colors.textMuted,
-                                        letterSpacing = 0.7.sp
-                                    )
+                                    UniformSectionHeader("${photos.size} PHOTO${if (photos.size == 1) "" else "S"} QUEUED")
                                 }
                                 TextButton(
                                     onClick = { viewModel.clearCapturedPhotos() },
                                     modifier = Modifier
                                         .heightIn(min = 48.dp)
-                                        .testTag("camera_clear_photos_button")
+                                        .testTag("camera_clear_photos_button"),
+                                    shape = CircleShape
                                 ) {
                                     Text(
                                         text = "Clear All",
@@ -468,7 +426,7 @@ fun CameraRouteCaptureDialog(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
                         Button(
                             onClick = {
@@ -481,7 +439,7 @@ fun CameraRouteCaptureDialog(
                                 .fillMaxWidth()
                                 .height(52.dp)
                                 .testTag("camera_extract_route_button"),
-                            shape = RoundedCornerShape(14.dp),
+                            shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = colors.brandPrimary,
                                 contentColor = colors.onBrandPrimary,
@@ -526,98 +484,95 @@ private fun CapturedPhotoThumbnailCard(
         value = loadThumbnailBitmap(context, photo.uri)
     }
 
-    Card(
+    UniformCard(
         modifier = Modifier
             .width(152.dp)
             .testTag("captured_photo_card_$index"),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = colors.canvasBg),
-        border = BorderStroke(1.dp, colors.borderSubtle)
+        cornerRadius = 16.dp,
+        contentPadding = PaddingValues(0.dp)
     ) {
-        Column {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(4f / 3f)
+                .background(colors.cardSurfaceVariant)
+        ) {
+            val bmp = thumbnail
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp,
+                    contentDescription = "Captured route photo ${index + 1}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                Icon(
+                    imageVector = Icons.Default.PhotoCamera,
+                    contentDescription = null,
+                    tint = colors.textMuted,
+                    modifier = Modifier
+                        .size(28.dp)
+                        .align(Alignment.Center)
+                )
+            }
+
             Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(4f / 3f)
-                    .background(colors.cardSurfaceVariant)
+                    .align(Alignment.TopStart)
+                    .padding(6.dp)
+                    .clip(CircleShape)
+                    .background(colors.heroCardBg.copy(alpha = 0.88f))
+                    .padding(horizontal = 8.dp, vertical = 2.dp)
             ) {
-                val bmp = thumbnail
-                if (bmp != null) {
-                    Image(
-                        bitmap = bmp,
-                        contentDescription = "Captured route photo ${index + 1}",
-                        contentScale = ContentScale.Crop,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                } else {
-                    Icon(
-                        imageVector = Icons.Default.PhotoCamera,
-                        contentDescription = null,
-                        tint = colors.textMuted,
-                        modifier = Modifier
-                            .size(28.dp)
-                            .align(Alignment.Center)
-                    )
-                }
+                Text(
+                    text = "#${index + 1}",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = colors.accent
+                )
+            }
 
+            IconButton(
+                onClick = onRemove,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(48.dp)
+                    .testTag("camera_remove_photo_$index")
+            ) {
                 Box(
                     modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(colors.heroCardBg.copy(alpha = 0.88f))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .background(colors.dangerBg.copy(alpha = 0.92f))
+                        .border(1.dp, colors.dangerBorder, CircleShape),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = "#${index + 1}",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = colors.accent
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = "Remove photo ${index + 1}",
+                        tint = colors.dangerAccent,
+                        modifier = Modifier.size(16.dp)
                     )
                 }
-
-                IconButton(
-                    onClick = onRemove,
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(48.dp)
-                        .testTag("camera_remove_photo_$index")
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(colors.dangerBg.copy(alpha = 0.92f))
-                            .border(1.dp, colors.dangerBorder, CircleShape),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.DeleteOutline,
-                            contentDescription = "Remove photo ${index + 1}",
-                            tint = colors.dangerAccent,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
             }
+        }
 
-            Column(modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp)) {
-                Text(
-                    text = photo.displayName,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = colors.textPrimary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = photo.orientationLabel,
-                    fontSize = 10.sp,
-                    color = colors.textMuted,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)) {
+            Text(
+                text = photo.displayName,
+                fontSize = 11.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = colors.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = photo.orientationLabel,
+                fontSize = 10.sp,
+                color = colors.textMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
